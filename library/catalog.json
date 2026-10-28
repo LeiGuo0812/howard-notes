@@ -3138,6 +3138,20 @@
       "featured": false,
       "published": true,
       "attachments": []
+    },
+    {
+      "id": "note-27e659b5-fd18-41ee-8546-6edd62f04c3e",
+      "file": "notes/网页新建/note-27e659b5-fd18-41ee-8546-6edd62f04c3e.md",
+      "title": "E-Prime：固定呈现刺激期间的按键 EEG 并口打标",
+      "description": "",
+      "category": "行为学与计算建模",
+      "date": "2026-10-28",
+      "created": "2026-10-28",
+      "modified": "2026-10-28",
+      "tags": [],
+      "featured": false,
+      "published": true,
+      "attachments": []
     }
   ]
 }
