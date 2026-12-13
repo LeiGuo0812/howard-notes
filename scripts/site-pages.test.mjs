@@ -476,3 +476,37 @@ test("curated homepage pool contains every public featured article and excludes 
   assert.ok(!data.featured.some(({ id }) => id === "note-90" || id === "note-91"))
   assert.deepEqual(articles, before)
 })
+
+test("extract readable summaries from math, tables and headings without rewriting literal paths or descriptions", () => {
+  const notes = [
+    article(1),
+    article(2),
+    article(3),
+    article(4, { description: "自定义" }),
+    article(5),
+  ]
+  const original = [
+    "| 变量 | 举例 |\n|---|---|\n| 名字 | A |",
+    "$\\kappa$ 是统计量。\n\n$$\n\\frac{abc}{def}\n$$\n\n下一步。",
+    "## 数据来源\n\n```js\nabc\n```",
+    "正文",
+    "路径 C:\\folder\\name",
+  ]
+  const { data } = generateSitePages(
+    settings,
+    { version: 2, articles: notes },
+    readActivity(notes),
+    24,
+    new Map(notes.map((a, i) => [a.file, Buffer.from(original[i])])),
+  )
+  assert.deepEqual(
+    notes.map((a) => data.articles.find((b) => a.id === b.id).excerpt),
+    [
+      "变量 · 举例　/　名字 · A",
+      "κ 是统计量。 下一步。",
+      "数据来源",
+      "自定义",
+      "路径 C:\\folder\\name",
+    ],
+  )
+})

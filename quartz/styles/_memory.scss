@@ -96,7 +96,7 @@
 }
 .memory-layout {
   display: grid;
-  grid-template-columns: 176px minmax(0, 1fr);
+  grid-template-columns: 166px minmax(0, 1fr);
   gap: 30px;
   align-items: start;
 }
@@ -171,7 +171,7 @@
   padding: 6px 8px;
   border-color: transparent !important;
   background: transparent !important;
-  font-size: 13px !important;
+  font-size: 12px !important;
   text-align: left;
   > span {
     min-width: 0;
@@ -995,8 +995,8 @@
   }
   .memory-sidebar {
     position: fixed;
-    right: max(14px, env(safe-area-inset-right));
-    bottom: max(124px, calc(env(safe-area-inset-bottom) + 124px));
+    right: max(16px, env(safe-area-inset-right));
+    bottom: max(20px, env(safe-area-inset-bottom));
     top: auto;
     z-index: 120;
     max-height: max(
@@ -1014,7 +1014,7 @@
       text-align: right;
     }
     &[open] {
-      width: min(270px, calc(100vw - 32px));
+      width: min(280px, calc(100vw - 32px));
     }
     &:not([open]) .memory-sidebar-content {
       display: none;

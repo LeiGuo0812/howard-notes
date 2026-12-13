@@ -366,23 +366,13 @@ a.blog-brand.internal {
   padding-top: 36px;
 }
 .home-eyebrow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 12px;
-  color: var(--gray);
-  font-size: 12px;
-  letter-spacing: 0.015em;
-  .home-identity {
-    color: var(--secondary);
-    font-weight: 600;
-  }
+  display: none;
 }
 .home-heading {
   display: flex;
   align-items: baseline;
   gap: 16px;
-  margin-bottom: 32px;
+  margin-bottom: 25px;
   h1 {
     margin: 0;
     font-size: clamp(30px, 3vw, 38px);
@@ -403,7 +393,7 @@ a.blog-brand.internal {
 }
 .home-modules {
   display: grid;
-  gap: 34px;
+  gap: 30px;
 }
 .home-module {
   min-width: 0;
@@ -417,14 +407,14 @@ a.blog-brand.internal {
   h2 {
     margin: 0;
     color: var(--dark);
-    font-size: 17px;
+    font-size: 18px;
     font-weight: 600;
     line-height: 1.5;
   }
   > a {
     background: none;
     color: var(--gray);
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 400;
     &:hover {
       color: var(--secondary);
@@ -445,7 +435,7 @@ a.blog-brand.internal {
   min-height: 32px;
   padding: 5px 10px;
   border-radius: var(--glass-radius-pill);
-  font-size: 11px;
+  font-size: 12px;
   svg {
     width: 14px;
     height: 14px;
@@ -514,8 +504,8 @@ a.note-preview.internal {
 .lucky-previews a.note-preview.internal {
   display: flex;
   flex-direction: column;
-  min-height: 272px;
-  padding: 27px;
+  min-height: 232px;
+  padding: 23px 24px;
   border: 1px solid var(--frost-border);
   background: var(--frost-solid);
   @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -528,7 +518,7 @@ a.note-preview.internal {
     display: block;
   }
   h3 {
-    font-size: 22px;
+    font-size: 21px;
     font-weight: 650;
     line-height: 1.45;
     letter-spacing: -0.025em;
@@ -537,13 +527,13 @@ a.note-preview.internal {
   time {
     display: block;
     margin-top: 10px;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--darkgray);
   }
   p {
-    margin: 20px 0 24px;
-    font-size: 13px;
-    line-height: 1.85;
+    margin: 13px 0 17px;
+    font-size: 14px;
+    line-height: 1.8;
     -webkit-line-clamp: 3;
     color: var(--darkgray);
   }
@@ -555,7 +545,7 @@ a.note-preview.internal {
     border-radius: var(--glass-radius-pill);
     background: var(--highlight);
     color: var(--secondary);
-    font-size: 11px;
+    font-size: 12px;
     overflow-wrap: anywhere;
   }
 }
@@ -568,13 +558,18 @@ a.compact-preview.internal {
   padding: 13px 12px;
   border-radius: 0;
   h3 {
-    font-size: 14px;
-    font-weight: 500;
+    font-size: 16px;
+    font-weight: 580;
+    line-height: 1.55;
   }
   p {
     margin: 5px 0 0;
-    font-size: 12px;
+    font-size: 13px;
+    line-height: 1.72;
     -webkit-line-clamp: 1;
+  }
+  time {
+    font-size: 12px;
   }
   &:hover {
     background: var(--glass-hover);
@@ -1050,6 +1045,13 @@ a.article-row.internal {
   border-radius: calc(var(--site-radius) + 4px);
   background: var(--glass-reading);
   box-shadow: 0 4px 20px rgb(30 46 68 / 4%);
+}
+.article-date-details {
+  font-size: 12px;
+  summary {
+    cursor: pointer;
+    color: var(--secondary);
+  }
 }
 .article-note-meta {
   display: flex;
@@ -1622,12 +1624,15 @@ a.article-row.internal {
     padding-top: 28px;
   }
   .home-heading {
-    margin-bottom: 24px;
+    margin-bottom: 16px;
+  }
+  .module-heading {
+    margin-bottom: 12px;
   }
   .home-modules,
   .layout-split .home-modules {
     grid-template-columns: 1fr;
-    gap: 28px;
+    gap: 21px;
   }
   .lucky-previews,
   .lucky-previews.curated-previews {
@@ -1702,10 +1707,10 @@ a.article-row.internal {
     }
   }
   .page[data-frame="blog"] #quartz-body .blog-layout.is-article > #main-content.center {
-    padding: 24px 32px;
+    padding: 16px 20px 24px;
   }
   .blog-layout .article-title {
-    font-size: 26px;
+    font-size: 25px;
   }
   .page[data-frame="blog"] #quartz-body .blog-layout .sidebar.reading-sidebar {
     position: fixed;
@@ -2034,5 +2039,70 @@ a.article-row.internal {
 :root[saved-theme="dark"]:where([data-site-palette="clean-multicolor"]) {
   .topic-card-grid .topic-section.topic-card[data-palette-category] {
     --frost-fill: color-mix(in srgb, var(--site-category-fill) 62%, transparent);
+  }
+}
+
+// Compact the random recommendations only. Curated cards keep their own grid.
+@media (min-width: 681px) and (max-width: 1050px) {
+  .module-featured .lucky-previews {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    a.note-preview.internal {
+      padding: 16px;
+      min-height: 246px;
+      h3 {
+        font-size: 17px;
+      }
+      p {
+        font-size: 13px;
+      }
+    }
+  }
+}
+@media (max-width: 680px) {
+  .module-featured .lucky-previews {
+    gap: 10px;
+    a.note-preview.internal {
+      min-height: 0;
+      padding: 15px 17px;
+      h3 {
+        font-size: 18px;
+        line-height: 1.45;
+      }
+      p {
+        font-size: 13px;
+        margin-block: 8px 11px;
+      }
+      time {
+        margin-top: 6px;
+      }
+    }
+    .lucky-preview-surface:not(:first-child) a.note-preview.internal {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 6px;
+      h3 {
+        font-size: 15px;
+        font-weight: 600;
+      }
+      p,
+      > small {
+        display: none;
+      }
+      .preview-note-heading {
+        display: contents;
+      }
+      time {
+        margin: 0;
+        font-size: 11px;
+      }
+    }
+  }
+  .recent-previews a.compact-preview.internal {
+    padding: 11px 8px;
+    h3 {
+      font-size: 15px;
+    }
   }
 }

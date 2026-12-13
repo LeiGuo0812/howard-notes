@@ -177,17 +177,17 @@
     "body": "Howard 的笔记。\n\nEmail: leiguo0812@gmail.com"
   },
   "design": {
-    "palette": "current",
+    "palette": "mist-blue",
     "font": "sans",
     "chineseFont": "sans",
     "englishFont": "system",
-    "fontSize": 15,
-    "lineHeight": 1.95,
+    "fontSize": 16,
+    "lineHeight": 1.87,
     "contentWidth": 1040,
     "cardGap": 22,
     "radius": 20,
-    "accentColor": "#365f8b",
-    "darkAccentColor": "#93bbdf"
+    "accentColor": "#315f88",
+    "darkAccentColor": "#a6cff1"
   },
   "pages": {
     "homeTemplate": "classic",

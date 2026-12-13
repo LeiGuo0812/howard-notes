@@ -1,3 +1,4 @@
+import { articleLink, type ListingItem } from "./article-rows"
 import { groupTimelineItems, timelineDateField } from "./browsing"
 
 type TimelineView = "list" | "timeline"
@@ -178,16 +179,16 @@ export function setupTimeline({ onViewChange }: { onViewChange: () => void }) {
     event.preventDefault()
     event.stopImmediatePropagation()
   }
-  const update = (matchingRows: HTMLLIElement[], sort: string) => {
+  const update = (matchingRows: ListingItem[], sort: string) => {
     applyView()
     if (view !== "timeline") return
-    const signature = `${sort}:${matchingRows.map((row) => row.dataset.noteId).join(",")}`
+    const signature = `${sort}:${matchingRows.map((row) => row.noteId).join(",")}`
     if (signature === lastRender) return
     lastRender = signature
     const field = timelineDateField(sort)
     const months = groupTimelineItems(
       matchingRows,
-      (row) => row.dataset[field],
+      (row) => row[field],
       sort.endsWith("-asc") && !sort.startsWith("title-") ? "asc" : "desc",
     )
     const groups = document.createDocumentFragment()
@@ -227,17 +228,15 @@ export function setupTimeline({ onViewChange }: { onViewChange: () => void }) {
       const entries = document.createElement("ol")
       entries.className = "timeline-entries"
       for (const row of month.entries) {
-        const source = row.querySelector<HTMLAnchorElement>(".article-row")
-        if (!source) continue
         const entry = document.createElement("li")
         entry.className = `timeline-entry${entryIndex++ % 2 ? " is-right" : ""}`
-        entry.dataset.noteId = row.dataset.noteId
-        const card = source.cloneNode(true) as HTMLAnchorElement
+        entry.dataset.noteId = row.noteId
+        const card = articleLink(row, field)
         card.classList.remove("article-row")
         card.classList.add("timeline-card")
         const time = card.querySelector("time")
         if (time) {
-          time.dateTime = row.dataset[field] ?? ""
+          time.dateTime = row[field] ?? ""
           time.textContent = time.dateTime || "日期未记录"
         }
         entry.append(card)

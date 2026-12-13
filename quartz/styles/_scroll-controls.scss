@@ -71,3 +71,31 @@
     transition: none;
   }
 }
+
+@media (max-width: 800px) {
+  .site-surface:has(.is-article) .reading-scroll-controls {
+    right: env(safe-area-inset-right, 0px);
+    padding: 1px;
+    border-radius: 14px 0 0 14px;
+    button {
+      width: 32px;
+    }
+  }
+  .site-surface:has(.is-home) .reading-scroll-controls:not(:focus-within) {
+    opacity: 0.48;
+  }
+  .site-surface:has(.is-home) .reading-scroll-controls:active {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 1000px) {
+  .site-surface:has(.memory-sidebar) .reading-scroll-controls {
+    flex-direction: row;
+    right: max(16px, env(safe-area-inset-right));
+    bottom: max(80px, calc(env(safe-area-inset-bottom) + 80px));
+  }
+  .site-surface:has(.memory-sidebar[open]) .reading-scroll-controls {
+    visibility: hidden;
+  }
+}

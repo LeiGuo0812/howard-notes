@@ -46,8 +46,8 @@ test("legacy and invalid selections own no CSS variables; selection never mutate
 })
 
 test("preset catalog is deeply immutable and contains colors only", () => {
-  assert.equal(SITE_PALETTES.length, 6)
-  assert.equal(new Set(SITE_PALETTES.map((palette) => palette.id)).size, 6)
+  assert.equal(SITE_PALETTES.length, 7)
+  assert.equal(new Set(SITE_PALETTES.map((palette) => palette.id)).size, 7)
   assert.throws(() => SITE_PALETTES.push({}), TypeError)
   assert.throws(() => (SITE_PALETTES[0].light.page = "#000000"), TypeError)
   const multicolor = getSitePalette("clean-multicolor")
@@ -61,6 +61,16 @@ test("preset catalog is deeply immutable and contains colors only", () => {
 })
 
 test("presets retain approved base colors and all fixed pastel categories", () => {
+  assert.deepEqual(
+    ["light", "dark"].map((mode) => {
+      const c = getSitePalette("mist-blue")[mode]
+      return [c.page, c.reader, c.text, c.muted, c.accent]
+    }),
+    [
+      ["#edf3f8", "#fafbfc", "#2c3c4d", "#516276", "#315f88"],
+      ["#171e27", "#343b45", "#e0e8f1", "#b5c6d7", "#a6cff1"],
+    ],
+  )
   const friendly = getSitePalette("friendly-comfort").light
   assert.deepEqual(
     [friendly.page, friendly.signal, friendly.reader, friendly.text],

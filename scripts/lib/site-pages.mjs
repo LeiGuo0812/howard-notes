@@ -2,6 +2,8 @@ import YAML from "yaml"
 import { slugTag } from "@quartz-community/utils"
 import { unified } from "unified"
 import remarkParse from "remark-parse"
+import remarkMath from "remark-math"
+import { GitHubFlavoredMarkdown } from "@quartz-community/github-flavored-markdown"
 import { topicList, collectionArticles, validateSite } from "./site-settings.mjs"
 import { splitNote } from "./library-render.mjs"
 import { safeRelative } from "./catalog.mjs"
@@ -10,24 +12,66 @@ import { sectionLimit, sitePages } from "./site-design.mjs"
 
 const utf8 = new TextDecoder("utf-8", { ignoreBOM: true })
 
-function excerpt(bytes) {
+export const EXCERPT_VERSION = "semantic-1"
+const excerptParser = unified()
+  .use(remarkParse)
+  .use(remarkMath)
+  .use(GitHubFlavoredMarkdown({ enableSmartyPants: false }).markdownPlugins({}))
+function excerpt(bytes, title) {
   if (!bytes) return ""
-  const body = splitNote(utf8.decode(bytes)).body
-  const tree = unified().use(remarkParse).parse(body)
-  const textOf = (node) =>
-    ["code", "html", "image"].includes(node.type)
-      ? ""
-      : (node.value ?? node.children?.map(textOf).join("") ?? "")
-  return tree.children
-    .filter((node) => node.type === "paragraph")
-    .map(textOf)
-    .filter((text) => !/^(?:\s*#[\p{L}\p{N}_/-]+\s*)+$/u.test(text))
-    .join(" ")
-    .replace(/!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, name, alias) => alias || name)
-    .replace(/https?:\/\/\S+/g, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 140)
+  const tree = excerptParser.parse(splitNote(utf8.decode(bytes)).body)
+  const textOf = (node) => {
+    if (["code", "html", "image", "imageReference", "math", "definition"].includes(node.type))
+      return ""
+    if (node.type === "inlineMath") {
+      const compact = node.value.trim()
+      const symbols = {
+        "\\kappa": "κ",
+        "\\alpha": "α",
+        "\\beta": "β",
+        "\\sigma": "σ",
+        "\\mu": "μ",
+        "\\rho": "ρ",
+        "\\pi": "π",
+      }
+      return symbols[compact] || (/^[\p{L}\d+\-=.,() ]{1,24}$/u.test(compact) ? compact : "")
+    }
+    return node.value ?? node.children?.map(textOf).join("") ?? ""
+  }
+  const plain = (text) =>
+    text
+      .replace(/!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, name, alias) => alias || name)
+      .replace(/https?:\/\/\S+/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+  const paragraphs = [],
+    tables = [],
+    headings = []
+  const collect = (node) => {
+    if (node.type === "paragraph") {
+      const text = plain(textOf(node))
+      if (text && !/^(?:\s*#[\p{L}\p{N}_/-]+\s*)+$/u.test(text) && text !== title)
+        paragraphs.push(text)
+    } else if (node.type === "table") {
+      const rows = node.children
+        .slice(0, 2)
+        .map((row) =>
+          row.children
+            .map((cell) => plain(textOf(cell)))
+            .filter(Boolean)
+            .join(" · "),
+        )
+        .filter(Boolean)
+      if (rows.length) tables.push(rows.join("　/　"))
+    } else if (node.type === "heading") {
+      const label = plain(textOf(node))
+      if (label && label !== title) headings.push(label)
+    } else if (["root", "blockquote", "list", "listItem"].includes(node.type))
+      node.children.forEach(collect)
+  }
+  collect(tree)
+  const summary = paragraphs.join(" ") || tables[0] || headings.join(" · ")
+  return Array.from(summary).slice(0, 140).join("")
 }
 export function tagList(articles) {
   const tags = new Map()
@@ -77,7 +121,9 @@ export function generateSitePages(
     categoryKey: article.category,
     excerpt:
       article.description ||
-      (excerpts.has(article.id) ? excerpts.get(article.id) : excerpt(sources.get(article.file))),
+      (excerpts.has(article.id)
+        ? excerpts.get(article.id)
+        : excerpt(sources.get(article.file), article.title)),
     tags: tags
       .filter((tag) => tag.articleIds.includes(article.id))
       .map(({ id, title }) => ({ id, title })),

@@ -1,5 +1,6 @@
 export type PaletteID =
   | "current"
+  | "mist-blue"
   | "modern-professional"
   | "lively-reliable"
   | "minimal-soft"

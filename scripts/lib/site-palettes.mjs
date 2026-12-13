@@ -214,6 +214,38 @@ export const SITE_PALETTES = freeze([
       code: "#292824",
     },
   },
+  {
+    id: "mist-blue",
+    name: "雾蓝",
+    light: {
+      label: "雾蓝 · 冰白",
+      page: "#edf3f8",
+      surface: "#f9fcff",
+      reader: "#fafbfc",
+      text: "#2c3c4d",
+      muted: "#516276",
+      accent: "#315f88",
+      signal: "#315f88",
+      onSignal: "#ffffff",
+      mark: "#315f88",
+      display: "#172d44",
+      code: "#e8eef5",
+    },
+    dark: {
+      label: "石墨 · 浅蓝",
+      page: "#171e27",
+      surface: "#212d3b",
+      reader: "#343b45",
+      text: "#e0e8f1",
+      muted: "#b5c6d7",
+      accent: "#a6cff1",
+      signal: "#a6cff1",
+      onSignal: "#171e27",
+      mark: "#a6cff1",
+      display: "#eff6fc",
+      code: "#25303e",
+    },
+  },
 ])
 
 const paletteIds = new Map(SITE_PALETTES.map((palette) => [palette.id, palette]))

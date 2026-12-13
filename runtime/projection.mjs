@@ -2,7 +2,7 @@ import path from "path-browserify"
 import { renderLibrary, splitNote } from "../scripts/lib/library-render.mjs"
 import { validateCatalog, safeRelative, REPOSITORY } from "../scripts/lib/catalog.mjs"
 import { validateSite } from "../scripts/lib/site-settings.mjs"
-import { generateSitePages } from "../scripts/lib/site-pages.mjs"
+import { generateSitePages, EXCERPT_VERSION } from "../scripts/lib/site-pages.mjs"
 import { readActivity } from "../scripts/lib/activity.mjs"
 import { createdDay, modifiedDay } from "../scripts/lib/note-dates.mjs"
 import {
@@ -96,7 +96,11 @@ export async function prepareProjection({
   const excerpts = new Map(
     publicCatalog.articles.flatMap((article) => {
       const old = cached.get(article.id)
-      return old?.sourceSha === sourceShas.get(article.id) && typeof old.excerpt === "string"
+      return old?.sourceSha === sourceShas.get(article.id) &&
+        old.excerptVersion === EXCERPT_VERSION &&
+        old.excerptTitle === article.title &&
+        old.excerptDescription === (article.description || "") &&
+        typeof old.excerpt === "string"
         ? [[article.id, old.excerpt]]
         : []
     }),
@@ -196,6 +200,9 @@ export async function prepareProjection({
       cacheEncoding: AST_CACHE_ENCODING,
       astCache: old?.astCache,
       transclusions: old?.transclusions || [],
+      excerptVersion: EXCERPT_VERSION,
+      excerptTitle: article.title,
+      excerptDescription: article.description || "",
       excerpt: pages.data.articles.find((row) => row.id === article.id).excerpt,
       thumbnail: old?.thumbnail,
       thumbnailVersion: old?.thumbnailVersion,

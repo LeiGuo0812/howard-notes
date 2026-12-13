@@ -789,17 +789,33 @@ function ListingPage({ props, listing }: { props: QuartzComponentProps; listing:
           显示全部
         </button>
       </div>
+      <script
+        type="application/json"
+        id="listing-records"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify({
+            showCategory: !listing.topicId,
+            base: href(props, "notes/"),
+            notes: listing.rows.map((row) => [
+              row.id,
+              row.title,
+              row.created,
+              row.modified,
+              row.category,
+              row.excerpt,
+              row.tags.map((tag) => [tag.id, tag.title]),
+              row.thumbnail
+                ? /^(?:https?:\/\/|\/)/i.test(row.thumbnail.src)
+                  ? row.thumbnail.src
+                  : root(props) + "/" + row.thumbnail.src
+                : "",
+            ]),
+          }).replaceAll("<", "\\u003c"),
+        }}
+      />
       <ol class="article-rows" id="sortable-articles">
-        {listing.rows.map((row, index) => (
-          <li
-            hidden={index >= ARTICLES_PER_PAGE}
-            data-note-id={row.id}
-            data-title={row.title}
-            data-created={row.created}
-            data-modified={row.modified}
-            data-tags={JSON.stringify(row.tags.map((tag) => tag.id))}
-            data-search={`${row.title} ${row.category} ${row.tags.map((tag) => tag.title).join(" ")}`}
-          >
+        {listing.rows.slice(0, ARTICLES_PER_PAGE).map((row) => (
+          <li data-note-id={row.id}>
             <a
               class="internal article-row"
               data-no-popover="true"
@@ -1037,10 +1053,14 @@ export const BlogFrame: PageFrame = {
               </div>
               {current && (
                 <div class="article-note-meta">
-                  <span title={String(componentData.fileData.frontmatter?.created)}>
-                    创建 {current.created}
-                  </span>
-                  <span>更新 {current.modified}</span>
+                  {current.created !== current.modified && (
+                    <details class="article-date-details">
+                      <summary>日期详情</summary>
+                      <span>
+                        创建 {current.created} · 更新 {current.modified}
+                      </span>
+                    </details>
+                  )}
                   {current.tags.length > 0 && (
                     <TagChips props={componentData} tags={current.tags} />
                   )}

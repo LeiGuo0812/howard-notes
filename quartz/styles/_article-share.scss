@@ -18,14 +18,38 @@
 }
 .blog-layout.is-article .page-header {
   position: relative;
-  padding-right: 54px;
+  .breadcrumb-container {
+    min-height: 44px;
+    align-items: center;
+    padding-right: 54px;
+    margin-bottom: 14px;
+    font-size: 13px;
+    .breadcrumb-element:last-child,
+    .breadcrumb-element:nth-last-child(2) > p {
+      display: none;
+    }
+  }
+  .article-title {
+    margin-block: 14px 10px;
+    line-height: 1.4;
+  }
+  .content-meta {
+    font-size: 13px;
+    margin: 0 0 12px;
+  }
+  // Pages without breadcrumbs still need room for the action buttons.
+  &:not(:has(.breadcrumb-container)) {
+    padding-top: 48px;
+  }
   > .article-share-button {
     position: absolute;
     top: 0;
     right: 0;
   }
   &:has(.maintenance-edit:not([hidden])) {
-    padding-right: 108px;
+    .breadcrumb-container {
+      padding-right: 108px;
+    }
     > .article-share-button {
       right: 54px;
     }

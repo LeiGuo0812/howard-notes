@@ -1,3 +1,4 @@
+import { articleRecords, drawListing, type ListingItem } from "./article-rows"
 import { paginateItems } from "./browsing"
 import { mountHomeRecommendations, selectActivity } from "./home-browser"
 import { setupLayoutPreview } from "./layout-preview"
@@ -178,31 +179,13 @@ function setupNoteBrowser() {
   const order = document.querySelector<HTMLSelectElement>("#listing-sort")
   const search = document.querySelector<HTMLInputElement>("#listing-search")
   if (!list || !order || !search) return
-  const rows = [...list.querySelectorAll<HTMLLIElement>(":scope > li")]
-  const rowSearch = new Map(
-    rows.map((row) => [row, (row.dataset.search || "").toLocaleLowerCase()]),
-  )
+  const rows = articleRecords(list)
   const titleOrder = new Intl.Collator("zh-CN", { numeric: true })
-  const sortedRows = new Map<string, HTMLLIElement[]>()
-  let appliedOrder = "",
-    appliedDateField = "",
-    appliedTag: string | undefined
+  const sortedRows = new Map<string, ListingItem[]>()
+  let appliedTag: string | undefined
   const params = new URLSearchParams(location.search)
   const tagIndex = document.querySelector<HTMLElement>("#listing-tags")
   let selectedTag = params.get("tag") || ""
-  const rowTags = new Map(
-    rows.map((row) => {
-      let tags: string[] = []
-      try {
-        const parsed: unknown = JSON.parse(row.dataset.tags || "[]")
-        if (Array.isArray(parsed))
-          tags = parsed.filter((tag): tag is string => typeof tag === "string")
-      } catch {
-        // Older cached pages do not have the scoped tag metadata.
-      }
-      return [row, new Set(tags)] as const
-    }),
-  )
   let currentPage = Number(params.get("page") || 1)
   const validOrders = [...order.options].map((option) => option.value)
   if (validOrders.includes(params.get("sort") || "")) order.value = params.get("sort")!
@@ -214,26 +197,26 @@ function setupNoteBrowser() {
     const value = order.value,
       query = search.value.trim().toLocaleLowerCase()
     const field = value.startsWith("created") ? "created" : "modified"
-    const compareTitle = (a: HTMLLIElement, b: HTMLLIElement) =>
-      titleOrder.compare(a.dataset.title || "", b.dataset.title || "") ||
-      (a.dataset.noteId || "").localeCompare(b.dataset.noteId || "")
+    const compareTitle = (a: ListingItem, b: ListingItem) =>
+      titleOrder.compare(a.title || "", b.title || "") ||
+      (a.noteId || "").localeCompare(b.noteId || "")
     let sorted = sortedRows.get(value)
     if (!sorted) {
       sorted = [...rows].sort((a, b) => {
         if (value === "title-asc") return compareTitle(a, b)
         if (value === "title-desc") return -compareTitle(a, b)
         return (
-          (value.endsWith("asc") ? 1 : -1) *
-            (a.dataset[field] || "").localeCompare(b.dataset[field] || "") || compareTitle(a, b)
+          (value.endsWith("asc") ? 1 : -1) * (a[field] || "").localeCompare(b[field] || "") ||
+          compareTitle(a, b)
         )
       })
       sortedRows.set(value, sorted)
     }
     const matching = sorted.filter(
       (row) =>
-        rowSearch.get(row)!.includes(query) &&
-        (!selectedTag || rowTags.get(row)?.has(selectedTag)) &&
-        (!activity || row.dataset.created === activity || row.dataset.modified === activity),
+        row.search.includes(query) &&
+        (!selectedTag || row.tags.has(selectedTag)) &&
+        (!activity || row.created === activity || row.modified === activity),
     )
     if (appliedTag !== selectedTag) {
       for (const link of tagIndex?.querySelectorAll<HTMLElement>("[data-listing-tag]") ?? []) {
@@ -245,23 +228,7 @@ function setupNoteBrowser() {
     }
     const paginated = paginateItems(matching, currentPage)
     currentPage = paginated.page
-    const visible = new Set(paginated.items)
-    for (const row of sorted) {
-      const hidden = !visible.has(row)
-      if (row.hidden !== hidden) row.hidden = hidden
-      if (appliedDateField !== field) {
-        const time = row.querySelector("time")
-        if (time) {
-          time.dateTime = row.dataset[field] || ""
-          time.textContent = time.dateTime
-        }
-      }
-    }
-    appliedDateField = field
-    if (appliedOrder !== value) {
-      list.append(...sorted)
-      appliedOrder = value
-    }
+    if (!timeline?.isActive()) drawListing(list, paginated.items, field)
     list.start = paginated.start + 1
     document.querySelector("#listing-count")!.textContent =
       matching.length === rows.length
