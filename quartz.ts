@@ -17,7 +17,7 @@ for (const section of [layout.defaults, ...Object.values(layout.byPageType)]) {
   section.header = [
     BlogNav,
     ...(section.header ?? []).map((component) =>
-      component.name === "Search" ? RuntimeSearch() : component,
+      component.name === "Search" ? RuntimeSearch(component) : component,
     ),
   ]
   section.beforeBody = [BlogHome, ...(section.beforeBody ?? [])]

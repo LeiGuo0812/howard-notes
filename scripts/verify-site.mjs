@@ -36,6 +36,22 @@ for (const file of files.filter((file) => file.endsWith(".html"))) {
   pages.set(file, { ids, links })
 }
 const failures = []
+// Verify the emitted artifact, not the number of inputs in the template.
+const { Search } = await import("@quartz-community/search")
+const originalSearch = Search().afterDOMLoaded
+const browserScripts = await Promise.all(
+  files
+    .filter((file) => file.includes("/static/scripts/") && file.endsWith(".js"))
+    .map((file) => fs.readFile(file, "utf8")),
+)
+if (browserScripts.some((source) => source === originalSearch))
+  failures.push("The upstream search bootstrap must not run beside live search")
+if (
+  browserScripts.filter(
+    (source) => source.includes("howard:index-invalidated") && source.includes("tag-suggestions"),
+  ).length !== 1
+)
+  failures.push("Expected a single live search implementation")
 // Validate the emitted policy: the OAuth result requests must be permitted by the browser.
 const authConfig = JSON.parse(await fs.readFile("public/admin/auth-config.json", "utf8"))
 const runtimeConfig = JSON.parse(await fs.readFile("public/runtime-config.json", "utf8"))

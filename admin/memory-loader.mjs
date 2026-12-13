@@ -28,6 +28,11 @@ export function setupMemories() {
   const request = ++version
   mountedHub = hub
   const base = new URL(hub.dataset.memoryBase, location.href)
+  // Public configuration is independent of the versioned client. Do not read
+  // any cards until that client has resolved visibility and the login state.
+  const runtimeConfig = fetch(new URL("runtime-config.json", base), { cache: "no-store" }).catch(
+    () => null,
+  )
   if (!modulePromise) {
     modulePromise = (async () => {
       const response = await fetch(new URL("memory-assets/manifest.json", base), {
@@ -47,7 +52,7 @@ export function setupMemories() {
     .then(async ({ mountMemories }) => {
       if (request !== version || !hub.isConnected) return
       controller?.destroy()
-      controller = await mountMemories(hub, { siteBase: base.href })
+      controller = await mountMemories(hub, { siteBase: base.href, runtimeConfig })
       window.addCleanup?.(() => {
         version++
         controller?.destroy()
@@ -57,6 +62,7 @@ export function setupMemories() {
     })
     .catch((error) => {
       if (request === version && hub.isConnected) {
+        hub.removeAttribute("data-first-load")
         hub.querySelector("#memory-message").textContent = error.message
         mountedHub = null
       }

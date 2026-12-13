@@ -72,7 +72,7 @@ function createElement(tag, className, text) {
 }
 
 // Original implementation: no Memos or third-party component source is copied.
-export function mountMemories(hub, { siteBase }) {
+export function mountMemories(hub, { siteBase, runtimeConfig }) {
   const get = (selector) => hub.querySelector(selector)
   const list = get("#memory-cards"),
     timeline = get("#memory-timeline"),
@@ -887,7 +887,10 @@ export function mountMemories(hub, { siteBase }) {
       message.textContent = error.message
       notify("记忆卡加载未完成。", "error", () => void load())
     } finally {
-      if (alive && serial === request) updatePagination()
+      if (alive && serial === request) {
+        hub.removeAttribute("data-first-load")
+        updatePagination()
+      }
     }
   }
   const mutate = async (memory, action, body) => {
@@ -1580,14 +1583,16 @@ export function mountMemories(hub, { siteBase }) {
   updateControls()
   void (async () => {
     try {
-      const response = await fetch(new URL("runtime-config.json", siteBase), { cache: "no-store" })
-      if (!response.ok) throw new Error("记忆卡服务暂时无法连接。")
+      const response = await (runtimeConfig ||
+        fetch(new URL("runtime-config.json", siteBase), { cache: "no-store" }))
+      if (!response?.ok) throw new Error("记忆卡服务暂时无法连接。")
       const config = await response.json()
       if (!config.enabled || !/^https?:$/.test(new URL(config.apiBase, siteBase).protocol))
         throw new Error("记忆卡服务尚未配置。")
       apiBase = `${new URL(config.apiBase, siteBase).href.replace(/\/$/, "")}/memories`
       if (alive) await load()
     } catch (error) {
+      hub.removeAttribute("data-first-load")
       message.textContent = error.message
     }
   })()

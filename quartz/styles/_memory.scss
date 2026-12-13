@@ -50,8 +50,24 @@
     max-width: 100%;
   }
 }
+.memory-hub[data-first-load] {
+  min-height: 100svh;
+  #memory-cards:empty::before {
+    content: "";
+    display: block;
+    height: 175px;
+    border-radius: 17px;
+    background:
+      linear-gradient(var(--lightgray), var(--lightgray)) 18px 22px / 36% 12px no-repeat,
+      repeating-linear-gradient(var(--lightgray) 0 9px, transparent 9px 25px) 18px 62px /
+        calc(100% - 36px) 83px no-repeat,
+      var(--memory-card-fill);
+    opacity: 0.65;
+  }
+}
 .memory-heading {
   display: flex;
+  min-height: 20px;
   align-items: center;
   gap: 16px;
   margin-bottom: 24px;
@@ -61,6 +77,7 @@
     letter-spacing: -0.035em;
   }
   > span {
+    min-height: 20px;
     font-size: 13px;
     color: var(--gray);
   }

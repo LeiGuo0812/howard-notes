@@ -10,6 +10,7 @@ export const MemoryHub: QuartzComponent = (props) => {
     <section
       id="memory-hub"
       class="memory-hub"
+      data-first-load=""
       data-memory-base={`${pathToRoot(props.fileData.slug!)}/`}
       aria-label="记忆卡"
     >
@@ -20,7 +21,7 @@ export const MemoryHub: QuartzComponent = (props) => {
         </button>
       </div>
       <div class="memory-layout">
-        <details id="memory-sidebar" class="memory-sidebar" open>
+        <details id="memory-sidebar" class="memory-sidebar">
           <summary title="按记忆卡标签筛选">标签索引</summary>
           <div class="memory-sidebar-content">
             <div class="memory-status-controls" hidden>
