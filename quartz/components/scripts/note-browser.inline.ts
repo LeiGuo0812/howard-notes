@@ -1,6 +1,6 @@
 import { articleRecords, drawListing, type ListingItem } from "./article-rows"
 import { paginateItems } from "./browsing"
-import { mountHomeRecommendations, selectActivity } from "./home-browser"
+import { mountHomeRecommendations, mountActivity } from "./home-browser"
 import { setupLayoutPreview } from "./layout-preview"
 import { setupTimeline } from "./timeline"
 import { setupPageScrollControls } from "./scroll-controls"
@@ -173,14 +173,7 @@ function setupNoteBrowser() {
     resize()
   }
   const year = document.querySelector<HTMLSelectElement>("#activity-period")
-  if (year) {
-    const chooseYear = () => {
-      selectActivity(year.value)
-    }
-    year.addEventListener("change", chooseYear)
-    window.addCleanup(() => year.removeEventListener("change", chooseYear))
-    chooseYear()
-  }
+  if (year) mountActivity(year, (cleanup) => window.addCleanup(cleanup))
   const list = document.querySelector<HTMLOListElement>("#sortable-articles")
   const order = document.querySelector<HTMLSelectElement>("#listing-sort")
   const search = document.querySelector<HTMLInputElement>("#listing-search")

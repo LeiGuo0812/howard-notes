@@ -739,7 +739,7 @@ test("Unicode, nested and dotted tag routes are served from the active public re
       )
       assert.equal(page.status, 200, id + suffix)
       assert.match(await page.text(), new RegExp(id.replaceAll(".", "\\.")))
-      assert.equal(page.headers.get("ETag"), `"1-${encodeURIComponent(`tags/${id}`)}"`)
+      assert.match(page.headers.get("ETag"), /^W\/"page-[a-f0-9]{64}"$/)
       assert.equal(page.headers.get("X-Howard-Revision"), "1")
     }
   }
@@ -838,7 +838,7 @@ test("public article and module page ETags avoid body reads while preserving rev
     assert.equal(first.status, 200)
     const etag = first.headers.get("ETag")
     for (const method of ["GET", "HEAD"]) {
-      for (const condition of [etag, "W/" + etag, '"older", W/' + etag, "*"]) {
+      for (const condition of [etag, etag.replace(/^W\//, ""), '"older", ' + etag, "*"]) {
         f.sqlQueries.length = 0
         const response = await handle(
           new Request(origin + base + path, { method, headers: { "If-None-Match": condition } }),
@@ -850,7 +850,7 @@ test("public article and module page ETags avoid body reads while preserving rev
         assert.equal(response.headers.get("X-Howard-Revision"), "1")
         assert.equal(response.headers.get("X-Howard-Commit"), "a".repeat(40))
         assert.equal(response.headers.get("Cache-Control"), "no-cache")
-        assert.ok(f.sqlQueries.some((sql) => /SELECT path FROM public_pages/.test(sql)))
+        assert.ok(f.sqlQueries.some((sql) => /SELECT page_hash FROM public_pages/.test(sql)))
         assert.ok(!f.sqlQueries.some((sql) => /SELECT body FROM public_pages/.test(sql)))
       }
     }
@@ -863,7 +863,7 @@ test("public article and module page ETags avoid body reads while preserving rev
   }
 })
 
-test("ETags reject stale revisions and never convert missing, 404 or private resources to 304", async () => {
+test("ETags reuse unchanged bytes across revisions and never convert missing, 404 or private resources to 304", async () => {
   const f = fixture()
   await f.publish()
   const index = await f.call("contentIndex")
@@ -874,15 +874,15 @@ test("ETags reject stale revisions and never convert missing, 404 or private res
   f.settings.brand.name = "Changed brand"
   await f.publish()
   const freshIndex = await f.call("contentIndex", undefined, { "If-None-Match": priorTag })
-  assert.equal(freshIndex.status, 200)
-  assert.notEqual(freshIndex.headers.get("ETag"), priorTag)
-  assert.ok((await freshIndex.text()).length > 0)
+  assert.equal(freshIndex.status, 304)
+  assert.equal(freshIndex.headers.get("ETag"), priorTag)
+  assert.equal(await freshIndex.text(), "")
   const freshPage = await handle(
     new Request(origin + base + "notes/test-note", { headers: { "If-None-Match": priorPageTag } }),
     f.env,
   )
-  assert.equal(freshPage.status, 200)
-  assert.notEqual(freshPage.headers.get("ETag"), priorPageTag)
+  assert.equal(freshPage.status, 304)
+  assert.equal(freshPage.headers.get("ETag"), priorPageTag)
   assert.equal(freshPage.headers.get("X-Howard-Revision"), "2")
   for (const path of ["404", "404.html", "notes/missing", "notes/private-note"]) {
     for (const method of ["GET", "HEAD"]) {
@@ -1069,4 +1069,44 @@ test("cron rechecks expiry before cleanup and preserves a renewed synchronizatio
   assert.equal(f.sqlite.prepare("SELECT sync_id FROM sync_session").get().sync_id, stage.syncId)
   assert.equal((await f.call("sync/finish", { syncId: stage.syncId })).status, 200)
   assert.equal((await (await f.call("status")).json()).revision, 2)
+})
+
+test("sparse snapshots exclude bodies, patch search by entry, reject withdrawn IDs and invalidate changed data", async () => {
+  const f = fixture()
+  await f.publish()
+  const prior = await f.call("contentIndex")
+  const compact = await (await f.call("snapshot?view=compact")).json()
+  assert.equal(compact.compact, 1)
+  for (const field of ["html", "text", "source", "toc", "astCache"])
+    assert(!(field in compact.documents[0]))
+  assert(!compact.contentIndex && !compact.blogData)
+  const url = origin + base + "notes/test-note"
+  const page = await handle(new Request(url), f.env)
+  f.setCommit("b".repeat(40))
+  const sync = await f.start()
+  assert.equal(sync.incremental, 1)
+  const patch = async (indexPatch) => f.call("sync/chunk", { syncId: sync.syncId, indexPatch })
+  assert.equal((await patch({ "notes/private-id": { title: "hidden" } })).status, 403)
+  const next = { "notes/test-note": { title: "new", content: "changed" } }
+  assert.equal((await patch(next)).status, 200)
+  await f.call("sync/chunk", {
+    syncId: sync.syncId,
+    blogData: f.metadata().blogData,
+    pages: [{ path: "notes/test-note", html: "<html>new</html>" }],
+  })
+  assert.equal((await f.call("sync/finish", { syncId: sync.syncId })).status, 200)
+  const index = await f.call("contentIndex", undefined, {
+    "If-None-Match": prior.headers.get("ETag"),
+  })
+  assert.equal(index.status, 200)
+  assert.deepEqual(await index.json(), next)
+  assert.equal(
+    (
+      await handle(
+        new Request(url, { headers: { "If-None-Match": page.headers.get("ETag") } }),
+        f.env,
+      )
+    ).status,
+    200,
+  )
 })

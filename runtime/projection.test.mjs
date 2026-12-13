@@ -371,3 +371,33 @@ test("thumbnail upgrades reuse compressed ASTs and unchanged documents, then tra
   assert.deepEqual(removed.compilation, { parsed: 1, reused: 1 })
   assert.equal(removed.blogData.articles.find((row) => row.id === "a").thumbnail, undefined)
 })
+
+test("a plain edit needs only the edited original, link changes or stale metadata force the full path", async () => {
+  const articles = [article("a"), article("b")]
+  const first = await prepareProjection(
+    input(articles, { "notes/a.md": "before", "notes/b.md": "untouched" }),
+  )
+  const previous = {
+    ...first,
+    compact: 1,
+    pageHashes: { "notes/a": "a".repeat(64), "notes/b": "b".repeat(64) },
+    documents: first.documents.map(({ source, astCache, toc, html, text, ...meta }) => meta),
+  }
+  const delta = (body) =>
+    prepareProjection(
+      input(articles, { "notes/a.md": body }, { previous, reusableDocuments: ["b"] }),
+    )
+  const result = await delta("after")
+  assert.deepEqual([...result.reusedIds], ["b"])
+  assert.equal(result.compilation.parsed, 1)
+  assert.match(result.documents[0].html, /after/)
+  assert(!result.contentIndex["notes/b"])
+  assert.deepEqual(
+    { ...first.contentIndex, ...result.contentIndex },
+    (await prepareProjection(input(articles, { "notes/a.md": "after", "notes/b.md": "untouched" })))
+      .contentIndex,
+  )
+  await assert.rejects(delta("[[b]]"), { code: "FULL_PROJECTION" })
+  previous.documents[1].inputKey = "stale"
+  await assert.rejects(delta("after"), { code: "FULL_PROJECTION" })
+})

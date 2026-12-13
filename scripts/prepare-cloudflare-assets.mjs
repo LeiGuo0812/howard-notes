@@ -1,6 +1,7 @@
 import fs from "node:fs/promises"
 import { execFileSync } from "node:child_process"
 import {
+  immutableHeaders,
   captureDeployedAssets,
   localAssetManifest,
   manifestName,
@@ -60,6 +61,7 @@ try {
     throw new Error(
       "本次与保留版本的运行资源超过5000文件或200MiB，已停止部署；请先调整保留策略，不会自动丢弃受保护资源。",
     )
+  await fs.writeFile(stage + "/_headers", immutableHeaders(manifest.files))
   await fs.writeFile(`${stage}/howard-notes/${manifestName}`, JSON.stringify(manifest))
   await fs.rm(root, { recursive: true, force: true })
   await fs.rename(stage, root)

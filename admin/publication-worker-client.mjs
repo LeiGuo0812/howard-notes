@@ -31,7 +31,7 @@ export function createPublicationWorker(siteBase) {
       if (!request) return
       clearTimeout(request.timer)
       pending.delete(data.id)
-      if (data.error) request.reject(new Error(data.error))
+      if (data.error) request.reject(Object.assign(new Error(data.error), { code: data.code }))
       else request.resolve(data.result)
       if (!pending.size) idleTimer = setTimeout(() => close(), 60000)
     }

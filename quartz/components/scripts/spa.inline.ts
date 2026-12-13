@@ -69,8 +69,10 @@ async function _navigate(url: URL, isBack: boolean = false) {
   isNavigating = true
   startLoading()
   p = p || new DOMParser()
+  let liveRevision: string | null = null
   const contents = await fetchCanonical(url)
     .then((res) => {
+      liveRevision = res.headers.get("X-Howard-Revision")
       const contentType = res.headers.get("content-type")
       if (contentType?.startsWith("text/html")) {
         return res.text()
@@ -93,6 +95,7 @@ async function _navigate(url: URL, isBack: boolean = false) {
   cleanupFns.clear()
 
   const html = p.parseFromString(contents, "text/html")
+  if (liveRevision) html.body.dataset.runtimeRevision = liveRevision
   normalizeRelativeURLs(html, url)
 
   let title = html.querySelector("title")?.textContent

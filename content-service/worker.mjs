@@ -177,6 +177,11 @@ async function canonical(fetcher, env, token, commit) {
   })
   return { catalog: { ...catalog, articles: published }, settings, documents }
 }
+async function sha256(bytes) {
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("")
+}
 async function gitBlobSha(text) {
   const bytes = encoder.encode(text)
   const prefix = encoder.encode(`blob ${bytes.byteLength}\0`)
@@ -270,14 +275,9 @@ async function beginSync(request, env, db, fetcher, token, body) {
   await db.batch([
     db
       .prepare(
-        "INSERT OR REPLACE INTO public_documents (revision,id,source_sha,body) SELECT ?,d.id,d.source_sha,d.body FROM public_documents d WHERE d.revision = ? AND EXISTS (SELECT 1 FROM json_each(?) j WHERE json_extract(j.value,'$.id') = d.id AND json_extract(j.value,'$.sourceSha') = d.source_sha) AND EXISTS (SELECT 1 FROM sync_session WHERE sync_id = ?)",
+        "INSERT OR REPLACE INTO public_documents (revision,id,source_sha,body) SELECT ?,d.id,d.source_sha,d.body FROM json_each(?) j JOIN public_documents d ON d.revision=? AND d.id=json_extract(j.value,'$.id') AND d.source_sha=json_extract(j.value,'$.sourceSha') WHERE 1 AND EXISTS (SELECT 1 FROM sync_session WHERE sync_id = ?)",
       )
-      .bind(revision, current.revision, JSON.stringify(manifest.documents), syncId),
-    db
-      .prepare(
-        "INSERT OR REPLACE INTO public_pages (revision,path,body,page_hash) SELECT ?,path,body,page_hash FROM public_pages WHERE revision = ? AND EXISTS (SELECT 1 FROM sync_session WHERE sync_id = ?)",
-      )
-      .bind(revision, current.revision, syncId),
+      .bind(revision, JSON.stringify(manifest.documents), current.revision, syncId),
   ])
   const reusable = await db
     .prepare("SELECT id FROM public_documents WHERE revision = ?")
@@ -286,6 +286,7 @@ async function beginSync(request, env, db, fetcher, token, body) {
   return json({
     syncId,
     revision,
+    incremental: 1,
     reusableDocuments: reusable.results.map((doc) => doc.id),
     currentCommit: current.commit_sha,
     maxChunkItems: 20,
@@ -346,6 +347,20 @@ async function chunkSync(db, body) {
       ),
     )
   }
+  if (body.indexPatch !== undefined) {
+    if (
+      body.contentIndex !== undefined ||
+      !body.indexPatch ||
+      typeof body.indexPatch !== "object" ||
+      Array.isArray(body.indexPatch)
+    )
+      throw new HttpError("增量索引格式不正确。")
+    // Assign whole entries instead of json_patch, whose recursive merges
+    // retain obsolete fields. Never accept a base from an inactive revision.
+    const prior = await payload(db, session.base_revision, "contentIndex")
+    if (!prior) throw new HttpError("索引版本已变化，请重试。", 409)
+    body.contentIndex = { ...prior, ...body.indexPatch }
+  }
   for (const name of ["contentIndex", "blogData", "shell"]) {
     if (body[name] !== undefined) {
       if (!body[name] || typeof body[name] !== "object") throw new HttpError("索引格式不正确。")
@@ -363,6 +378,19 @@ async function chunkSync(db, body) {
         (body[name].articles || []).some((row) => !canonicalDocs.has(row.id))
       )
         throw new HttpError("首页索引含有未公开文章。", 403)
+      if (name === "contentIndex") {
+        const bytes = encoder.encode(rowBody(body[name]))
+        const fingerprint = await sha256(bytes)
+        writes.push(
+          insertStage(
+            db,
+            "public_payloads",
+            ["revision", "name", "body"],
+            [session.revision, "indexMeta", rowBody({ sha256: fingerprint, bytes: bytes.length })],
+            body.syncId,
+          ),
+        )
+      }
       writes.push(
         insertStage(
           db,
@@ -383,6 +411,14 @@ async function finishSync(env, db, fetcher, token, body) {
   const session = await activeSync(db, body.syncId)
   if ((await headCommit(fetcher, env, token)) !== session.commit_sha)
     throw new HttpError("仓库已有更新，请同步最新内容。", 409)
+  // Carry over only missing pages after changed ones have been staged.
+  // This avoids writing every replacement twice during a shell upgrade.
+  await db
+    .prepare(
+      "INSERT OR IGNORE INTO public_pages (revision,path,body,page_hash) SELECT ?,p.path,p.body,p.page_hash FROM public_pages p WHERE p.revision=? AND NOT EXISTS (SELECT 1 FROM public_pages next WHERE next.revision=? AND next.path=p.path) AND EXISTS (SELECT 1 FROM sync_session WHERE sync_id=? AND expires>?)",
+    )
+    .bind(session.revision, session.base_revision, session.revision, body.syncId, Date.now())
+    .run()
   // Completeness only needs route keys, settings and tag IDs. Have SQLite read
   // those fields so a Free Worker never parses the full search-index text here.
   const [docs, pages, indexRows, blogMetadata, oldShell, newShell] = await Promise.all([
@@ -573,6 +609,31 @@ async function publicRead(request, env, db, path, current, fetcher = fetch) {
       },
     })
   }
+  if (path === "snapshot" && new URL(request.url).searchParams.get("view") === "compact") {
+    const [documents, catalog, settings, pages] = await Promise.all([
+      db
+        .prepare(
+          "SELECT json_remove(body,'$.source','$.html','$.astCache','$.text','$.toc') AS body FROM public_documents WHERE revision=? ORDER BY id",
+        )
+        .bind(current.revision)
+        .all(),
+      payload(db, current.revision, "catalog"),
+      payload(db, current.revision, "settings"),
+      db
+        .prepare("SELECT path,page_hash FROM public_pages WHERE revision=?")
+        .bind(current.revision)
+        .all(),
+    ])
+    return json({
+      compact: 1,
+      revision: current.revision,
+      commit: current.commit_sha,
+      catalog,
+      settings,
+      documents: documents.results.map((row) => JSON.parse(row.body)),
+      pageHashes: Object.fromEntries(pages.results.map((p) => [p.path, p.page_hash])),
+    })
+  }
   if (path === "snapshot") {
     const rawPayload = async (name) =>
       (
@@ -609,7 +670,18 @@ async function publicRead(request, env, db, path, current, fetcher = fetch) {
     )
   }
   if (["shell", "contentIndex", "blogData", "settings", "catalog"].includes(path)) {
-    const etag = `"${current.revision}-${path}"`
+    const fingerprint =
+      path === "contentIndex"
+        ? await db
+            .prepare(
+              "SELECT json_extract(body,'$.sha256') AS sha256 FROM public_payloads WHERE revision=? AND name='indexMeta'",
+            )
+            .bind(current.revision)
+            .first()
+        : null
+    const etag = fingerprint?.sha256
+      ? '"index-' + fingerprint.sha256 + '"'
+      : `"${current.revision}-${path}"`
     const unmodified = matchesETag(request, etag)
     const metadataOnly = request.method === "HEAD" || unmodified
     const value = await db
@@ -632,6 +704,7 @@ async function publicRead(request, env, db, path, current, fetcher = fetch) {
   }
   if (path === "status") {
     return json({
+      clientCalendar: true,
       revision: current.revision,
       commit: current.commit_sha,
       updatedAt: current.updated_at,
@@ -791,15 +864,27 @@ export async function handle(request, env, ctx = {}, fetcher = fetch) {
         if (!validPath(path)) throw new HttpError("页面地址不正确。", 404)
         if (["topics", "tags", "notes", "collections", "memory", "private"].includes(path))
           path += "/index"
-        const etag = `"${current.revision}-${encodeURIComponent(path)}"`
-        const unmodified = path !== "404" && matchesETag(request, etag)
-        const metadataOnly = request.method === "HEAD" || unmodified
-        const page = await db
+        // Hash HTML at ingestion. The live revision attribute is transport
+        // metadata, so serve a weak validator and keep the current headers.
+        const conditional = request.method === "HEAD" || request.headers.has("If-None-Match")
+        let page = await db
           .prepare(
-            `SELECT ${metadataOnly ? "path" : "body"} FROM public_pages WHERE revision = ? AND path = ?`,
+            conditional
+              ? "SELECT page_hash FROM public_pages WHERE revision = ? AND path = ?"
+              : "SELECT page_hash,body FROM public_pages WHERE revision = ? AND path = ?",
           )
           .bind(current.revision, path)
           .first()
+        const key = page?.page_hash || String(current.revision) + "-" + encodeURIComponent(path)
+        const etag = '"page-' + key + '"'
+        const unmodified = path !== "404" && matchesETag(request, etag)
+        const metadataOnly = request.method === "HEAD" || unmodified
+        if (page && conditional && !metadataOnly) {
+          page = await db
+            .prepare("SELECT body FROM public_pages WHERE revision = ? AND path = ?")
+            .bind(current.revision, path)
+            .first()
+        }
         const alias = /^((?:notes|topics|tags|collections)\/.+)-p([1-9]\d*)$/.exec(path)
         if (!page && alias && Number(alias[2]) >= 2) {
           const target = await db
@@ -829,14 +914,14 @@ export async function handle(request, env, ctx = {}, fetcher = fetch) {
                 ? null
                 : page.body.replace(
                     /data-runtime-revision="[^"]*"/,
-                    `data-runtime-revision="${current.revision}"`,
+                    `data-runtime-revision="${current.revision}" data-page-hash="${key}"`,
                   ),
               {
                 status: path === "404" ? 404 : unmodified ? 304 : 200,
                 headers: {
                   "Content-Type": "text/html; charset=utf-8",
                   "Cache-Control": "no-cache",
-                  ETag: etag,
+                  ETag: "W/" + etag,
                   "X-Howard-Revision": String(current.revision),
                   "X-Howard-Commit": current.commit_sha,
                   "X-Content-Type-Options": "nosniff",
@@ -863,6 +948,13 @@ export async function handle(request, env, ctx = {}, fetcher = fetch) {
         if (!env.ASSETS) throw new HttpError("网站资源尚未部署。", 503)
         const assetURL = new URL(request.url)
         response = await env.ASSETS.fetch(new Request(assetURL, request))
+        if (
+          response.ok &&
+          /^admin\/(?:[\w-]+-[A-Z0-9]{8}\.js|[\w-]+-[a-f0-9]{12,64}\.(?:css|js|html))$/.test(route)
+        ) {
+          response = new Response(response.body, response)
+          response.headers.set("Cache-Control", "public, max-age=31536000, immutable")
+        }
       }
     }
     response = await applyPageSecurity(response, {

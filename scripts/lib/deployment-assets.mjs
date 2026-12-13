@@ -351,3 +351,23 @@ export async function waitForDeploymentManifest(
   }
   throw new Error("线上资源清单尚未与准备版本一致，暂不切换文章模板；稍后可使用 --resume 重试。")
 }
+
+// Exact names only. Never match mutable entry points, JSON, user material
+// or HTML. Admin assets pass through the Worker and are handled there.
+export function immutableHeaders(files) {
+  return files
+    .map((f) => f.path)
+    .filter(
+      (p) =>
+        /^(?:index|component|postscript|prescript|static\/resource-[a-z-]+)-[a-f0-9]{8,64}\.(?:js|css)$/.test(
+          p,
+        ) ||
+        /^(?:memory-assets|maintenance-assets|static\/[a-z-]+)\/[\w-]+-(?:[A-Z0-9]{8}|[a-f0-9]{12,64})\.(?:js|css|txt)$/.test(
+          p,
+        ),
+    )
+    .sort()
+    .slice(0, 95)
+    .map((p) => "/howard-notes/" + p + "\n  Cache-Control: public, max-age=31536000, immutable\n")
+    .join("\n")
+}

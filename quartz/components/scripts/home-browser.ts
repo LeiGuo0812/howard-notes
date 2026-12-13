@@ -1,5 +1,5 @@
 // @ts-expect-error Shared browser-safe activity helper is implemented in JavaScript.
-import { buildActivity } from "../../../scripts/lib/activity.mjs"
+import { buildActivity, chinaDate } from "../../../scripts/lib/activity.mjs"
 import { paletteCategory } from "../../../scripts/lib/site-palettes.mjs"
 import { sampleItems } from "./browsing"
 
@@ -50,7 +50,7 @@ export function homePreview(row: HomeNote, { compact = false, frosted = false } 
   if (excerpt) card.append(node("p", "", excerpt))
   if (!compact) {
     const tag = node("small", "", category)
-    tag.dataset.category = categoryKey
+    tag.dataset.category = categoryKey || category
     card.append(tag)
   }
   if (!frosted) return card
@@ -136,14 +136,20 @@ export function selectActivity(year: string) {
     chart = document.querySelector(".activity-chart")
   if (!data || !chart || !(year === "recent" || /^\d{4}$/.test(year))) return
   const existing = chart.querySelector<HTMLElement>("[data-activity-period]")
-  if (existing?.dataset.activityPeriod === year) return
+  const today = chinaDate(new Date())
+  if (
+    existing?.dataset.activityPeriod === year &&
+    (existing.dataset.activityDay || data.asOf) === today
+  )
+    return
   const period = buildActivity(
     data.notes.map(([id, , created, modified]) => ({ id, created, modified, published: true })),
-    new Date(`${data.asOf}T12:00:00+08:00`),
+    new Date(today + "T12:00:00+08:00"),
     year === "recent" ? undefined : year,
   )
   const root = node("div", "activity-period")
   root.dataset.activityPeriod = year
+  root.dataset.activityDay = today
   const summary = node("div", "activity-summary")
   summary.append(
     node("span", "", `${period.total} 次笔记活动`),
@@ -185,4 +191,37 @@ export function selectActivity(year: string) {
   root.append(summary, scroll)
   if (existing) existing.replaceWith(root)
   else chart.querySelector(".heatmap-legend")?.before(root)
+}
+
+export function mountActivity(select: HTMLSelectElement, cleanup: (cb: () => void) => void) {
+  const data = homeData()
+  if (!data) return
+  let automatic = select.value === data.asOf?.slice(0, 4)
+  let timer: number
+  const change = () => {
+    automatic = false
+    selectActivity(select.value)
+  }
+  const refresh = () => {
+    clearTimeout(timer)
+    const now = new Date(),
+      day = chinaDate(now)
+    const year = day.slice(0, 4)
+    if (![...select.options].some((option) => option.value === year))
+      select.add(new Option(year, year), 1)
+    if (automatic) select.value = year
+    selectActivity(select.value)
+    timer = window.setTimeout(
+      refresh,
+      Math.max(1000, Date.parse(day + "T00:00:00+08:00") + 86400050 - now.getTime()),
+    )
+  }
+  select.addEventListener("change", change)
+  document.addEventListener("visibilitychange", refresh)
+  refresh()
+  cleanup(() => {
+    clearTimeout(timer)
+    select.removeEventListener("change", change)
+    document.removeEventListener("visibilitychange", refresh)
+  })
 }

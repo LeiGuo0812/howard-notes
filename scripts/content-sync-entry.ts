@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import YAML from "yaml"
 import { readLibrary } from "../scripts/lib/library.mjs"
+import { indexPayload } from "../runtime/incremental.mjs"
 import { prepareProjection } from "../runtime/projection.mjs"
 import { extractShell, renderPages } from "../quartz/runtime/render"
 import { publicationChunks } from "../admin/runtime-publish.mjs"
@@ -150,12 +151,15 @@ if (seedFile) {
         entries,
         previous,
         now,
+        reusableDocuments: begun.reusableDocuments,
       })
       const pages = renderPages(projection, shell)
       const oldDocs = new Map((previous.documents || []).map((d: any) => [d.id, d]))
       const reusable = new Set(begun.reusableDocuments || [])
       const docs = projection.documents.filter(
-        (d: any) => !reusable.has(d.id) || JSON.stringify(oldDocs.get(d.id)) !== JSON.stringify(d),
+        (d: any) =>
+          !projection.reusedIds?.has(d.id) &&
+          (!reusable.has(d.id) || JSON.stringify(oldDocs.get(d.id)) !== JSON.stringify(d)),
       )
       const changedPages = pages.filter(
         (page) => previous.pageHashes?.[page.path] !== hash(page.html),
@@ -163,18 +167,24 @@ if (seedFile) {
       return {
         chunks: publicationChunks(docs, changedPages),
         metadata: [
-          { contentIndex: projection.contentIndex },
+          indexPayload(projection),
           { blogData: projection.blogData },
           ...(updateShell ? [{ shell }] : []),
         ],
         summary: {
           documents: projection.documents.length,
+          compact: !!previous.compact,
+          reused: projection.reusedIds?.size || 0,
           changedDocuments: docs.length,
           changedPages: changedPages.length,
         },
       }
     },
   })
+  if (!result.unchanged)
+    console.log(
+      JSON.stringify({ compact: result.compact, reused: result.reused, timings: result.timings }),
+    )
   console.log(
     result.unchanged
       ? `Already synchronized revision ${result.revision}.`

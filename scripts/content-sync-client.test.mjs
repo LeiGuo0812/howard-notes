@@ -102,3 +102,40 @@ test("repeated conflicts stop after three attempts and other errors do not retry
     assert.equal(calls, status === 409 ? 3 : 1)
   }
 })
+
+test("calendar-capable service skips the daily sync before any payload reads or writes", async () => {
+  const result = await synchronizeContent({
+    commit: "same",
+    request: async (route) => {
+      assert.equal(route, "status")
+      return { revision: 123, commit: "same", clientCalendar: true }
+    },
+  })
+  assert(result.unchanged)
+})
+
+test("an ineligible delta falls back only to the exact same revision", async () => {
+  for (const stale of [true, false]) {
+    const run = () =>
+      synchronizeContent({
+        commit: "next",
+        attempts: 1,
+        request: async (path) => {
+          if (path === "status") return base
+          if (path === "sync/begin")
+            return { incremental: 1, syncId: "test", revision: 4, currentCommit: base.commit }
+          if (path === "snapshot?view=compact") return { ...base, compact: 1 }
+          if (path === "snapshot") return { ...base, revision: stale ? 4 : 3 }
+          if (path === "sync/finish") return { status: "synchronized", commit: "next", revision: 4 }
+          return {}
+        },
+        prepare: async ({ previous }) => {
+          if (previous.compact) throw Object.assign(Error(), { code: "FULL_PROJECTION" })
+          assert(!stale)
+          return prepared
+        },
+      })
+    if (stale) await assert.rejects(run, { status: 409 })
+    else assert.equal((await run()).revision, 4)
+  }
+})

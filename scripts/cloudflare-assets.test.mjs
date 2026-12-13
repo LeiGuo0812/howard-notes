@@ -500,3 +500,23 @@ test("deployment waits for exact manifest propagation and refuses mismatched or 
     /network unavailable/,
   )
 })
+
+test("immutable cache rules match only named build outputs", async () => {
+  const { immutableHeaders } = await import("./lib/deployment-assets.mjs")
+  const headers = immutableHeaders(
+    [
+      "index-12345678.css",
+      "static/resource-after-10aabbcc.js",
+      "memory-assets/memory-ABCDEFGH.js",
+      "index.html",
+      "runtime-config.json",
+      "static/contentIndex.json",
+      "memory-assets/manifest.json",
+      "library/source-12345678.js",
+      "admin/auth-config.json",
+      "static/wrong.js",
+    ].map((path) => ({ path })),
+  )
+  assert.equal(headers.match(/immutable/g).length, 3)
+  assert(!/json|html|library\/source-|wrong/.test(headers))
+})

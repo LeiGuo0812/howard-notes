@@ -92,6 +92,7 @@ function readingContext(button, siteBase) {
     url: sourceLink(new URL(`notes/${id}`, siteBase).href),
     siteBase,
     revision: document.body.dataset.runtimeRevision || "",
+    pageHash: document.body.dataset.pageHash,
     private: false,
     isCurrent: () =>
       body.isConnected &&
@@ -390,6 +391,24 @@ function startExport(context, format, includeSource, quality = "high") {
     // Let the dialog close and progress paint before loading capture dependencies.
     await new Promise((resolve) => setTimeout(resolve, 0))
     if (!valid()) return cancel()
+    // A revalidated unchanged article can retain an older body revision.
+    // Refresh only its verified revision, never export a replaced article.
+    if (!context.private && /^[a-f0-9]{64}$/.test(context.pageHash || "")) {
+      const head = await fetch(context.url, {
+        method: "HEAD",
+        cache: "no-store",
+        signal: controller.signal,
+        credentials: "omit",
+      })
+      const current = head.headers.get("X-Howard-Revision")
+      if (
+        !head.ok ||
+        !/^\d+$/.test(current || "") ||
+        head.headers.get("ETag")?.replace(/^W\//, "") !== '"page-' + context.pageHash + '"'
+      )
+        throw new Error("阅读页已有更新，请刷新后导出")
+      context.revision = current
+    }
     let result
     if (format === "md") {
       const source = context.private ? context.raw : await publicSource(context, controller.signal)

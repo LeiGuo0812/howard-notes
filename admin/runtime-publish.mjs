@@ -1,3 +1,4 @@
+import { indexPayload } from "../runtime/incremental.mjs"
 import { createPublicationWorker } from "./publication-worker-client.mjs"
 import { publicLibrarySnapshot } from "./public-library.mjs"
 const PENDING_KEY = "howard-notes:pending-publication:v1"
@@ -168,9 +169,11 @@ export function createRuntimePublisher({
     }
     return configuration
   }
-  async function sourcesFor(snapshot, previous) {
+  async function sourcesFor(snapshot, previous, reusableDocuments) {
     const sources = new Map()
     const cached = new Map((previous.documents || []).map((doc) => [doc.id, doc]))
+    const reusable = new Set(reusableDocuments)
+    const metadata = new Map((previous.catalog?.articles || []).map((a) => [a.id, a]))
     const articles = snapshot.catalog.articles.filter((article) => article.published)
     let cursor = 0
     await Promise.all(
@@ -179,6 +182,13 @@ export function createRuntimePublisher({
           const article = articles[cursor++]
           const old = cached.get(article.id)
           const sha = snapshot.entries.get(`library/${article.file}`)?.sha
+          if (
+            previous.compact &&
+            reusable.has(article.id) &&
+            sha === old?.sourceSha &&
+            JSON.stringify(article) === JSON.stringify(metadata.get(article.id))
+          )
+            continue
           const source =
             old?.file === article.file && old.sourceSha === sha && typeof old.source === "string"
               ? old.source
@@ -190,6 +200,13 @@ export function createRuntimePublisher({
     return sources
   }
   async function synchronize(record, snapshot) {
+    let start = performance.now()
+    const measure = (stage) => {
+      const end = performance.now()
+      performance.clearMeasures?.("howard:" + stage)
+      performance.measure?.("howard:" + stage, { start, end })
+      start = end
+    }
     emit({ status: "syncing", ...record })
     const settings = await config()
     if (!settings.enabled) {
@@ -211,6 +228,7 @@ export function createRuntimePublisher({
       body: { commit: snapshot.commit },
       token: client.token,
     })
+    measure("git-confirmed")
     const accept = (result) => {
       if (
         result.status !== "synchronized" ||
@@ -238,11 +256,15 @@ export function createRuntimePublisher({
       confirmed.previous.commit === begun.currentCommit
         ? confirmed
         : null
-    const [{ previous, shell }, modules] = await Promise.all([
+    let [{ previous, shell }, modules] = await Promise.all([
       cached ||
-        Promise.all([request(`${api}/snapshot`), request(`${api}/shell`)]).then(
-          ([previous, shell]) => ({ previous, shell }),
-        ),
+        Promise.all([
+          request(
+            api +
+              (begun.incremental === 1 && !loadProjection ? "/snapshot?view=compact" : "/snapshot"),
+          ),
+          request(`${api}/shell`),
+        ]).then(([previous, shell]) => ({ previous, shell })),
       loadProjection ? loadProjection() : background,
     ])
     // A concurrent deployment may finish between begin and the public read. Its
@@ -252,7 +274,7 @@ export function createRuntimePublisher({
       error.status = 409
       throw error
     }
-    const sources = await sourcesFor(snapshot, previous)
+    const sources = await sourcesFor(snapshot, previous, begun.reusableDocuments)
     const input = {
       catalog: snapshot.catalog,
       settings: snapshot.settings,
@@ -266,7 +288,20 @@ export function createRuntimePublisher({
     }
     let projection, chunks
     if (modules.preparePublication) {
-      projection = await modules.preparePublication(input)
+      try {
+        projection = await modules.preparePublication(input)
+      } catch (error) {
+        if (!previous.compact || error.code !== "FULL_PROJECTION") throw error
+        const full = await request(api + "/snapshot")
+        if (full.revision !== previous.revision || full.commit !== previous.commit)
+          throw Object.assign(new Error("完整重建期间线上版本已更新。"), { status: 409 })
+        previous = full
+        projection = await modules.preparePublication({
+          ...input,
+          previous,
+          sources: await sourcesFor(snapshot, previous),
+        })
+      }
       chunks = projection.chunks
     } else {
       projection = await modules.prepareProjection({
@@ -297,6 +332,7 @@ export function createRuntimePublisher({
         Math.min(730000, settings.maxChunkBytes || 730000),
       )
     }
+    measure("prepare-content")
     let completed = 0,
       cursor = 0,
       failed
@@ -319,18 +355,17 @@ export function createRuntimePublisher({
       }),
     )
     if (failed) throw failed
-    for (const metadata of [
-      { contentIndex: projection.contentIndex },
-      { blogData: projection.blogData },
-    ])
+    for (const metadata of [indexPayload(projection), { blogData: projection.blogData }])
       await request(`${api}/sync/chunk`, {
         body: { syncId: begun.syncId, ...metadata },
         token: client.token,
       })
+    measure("upload-changes")
     const result = await request(`${api}/sync/finish`, {
       body: { syncId: begun.syncId },
       token: client.token,
     })
+    measure("revision-activated")
     const accepted = accept(result)
     // Retain only the confirmed public version in memory. The next canonical
     // begin must identify this exact base before any source/AST/page is reused.
@@ -346,6 +381,13 @@ export function createRuntimePublisher({
           previous: {
             revision: result.revision,
             commit: snapshot.commit,
+            ...(previous.compact
+              ? {
+                  compact: 1,
+                  catalog: { version: 2, articles: published },
+                  settings: snapshot.settings,
+                }
+              : {}),
             documents: rows,
             pageHashes: projection.pageHashes,
           },

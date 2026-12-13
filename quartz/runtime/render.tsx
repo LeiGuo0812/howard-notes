@@ -30,6 +30,7 @@ export type RuntimeProjection = {
   settings: BlogData["settings"]
   catalog: { articles: any[] }
   blogData: BlogData
+  reusedIds?: Set<string>
   documents: RuntimeDocument[]
   contentIndex: Record<string, any>
   aboutHtml?: string
@@ -201,7 +202,9 @@ export function renderPages(projection: RuntimeProjection, shell: RuntimeShell) 
   }
   Object.defineProperty(Toc, "name", { value: "TableOfContents" })
   const backlinks: QuartzComponent = ({ fileData, allFiles }) => {
-    const referring = allFiles.filter((file) => file.links?.includes(simplifySlug(fileData.slug!)))
+    const referring = allFiles
+      .filter((file) => file.links?.includes(simplifySlug(fileData.slug!)))
+      .sort((a, b) => String(a.slug).localeCompare(String(b.slug)))
     if (!referring.length) return null
     return (
       <div class="backlinks">
@@ -385,6 +388,7 @@ export function renderPages(projection: RuntimeProjection, shell: RuntimeShell) 
       "标签",
     )
   for (const row of rows) {
+    if (projection.reusedIds?.has(row.id)) continue
     const note = documents.get(row.id)
     if (!note) throw new Error(`文章 ${row.id} 的正文投影缺失。`)
     page(`notes/${row.id}`, row.title, "article", { document: note, description: row.excerpt })

@@ -426,10 +426,19 @@ export function createWorkspace(root, options = {}) {
     if (busy) return
     lock(true, editable)
     let failed = false
+    const started = performance.now()
+    const timing = (stage) => {
+      if (completion) {
+        performance.clearMeasures?.("howard:" + stage)
+        performance.measure?.("howard:" + stage, { start: started, end: performance.now() })
+      }
+    }
     options.onStarted?.({ label, completion: !!completion })
+    if (completion) requestAnimationFrame(() => timing("interaction-frame"))
     try {
       if (completion) options.onAccepted?.(completion)
       const result = await callback()
+      timing("operation-confirmed")
       if (completion) options.onCompleted?.(completion)
       return result
     } catch (error) {

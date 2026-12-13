@@ -344,7 +344,12 @@ function ReadingGraph({
       }
     })
     .filter((item) => item.score > 0)
-    .sort((a, b) => b.score - a.score || a.row.title.localeCompare(b.row.title, "zh-CN"))
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        a.row.title.localeCompare(b.row.title, "zh-CN") ||
+        a.row.id.localeCompare(b.row.id),
+    )
     .slice(0, 6)
   const positions = [
     [52, 48],
@@ -531,9 +536,9 @@ export const BlogHome: QuartzComponent = (props) => {
               row.title,
               row.created,
               row.modified,
-              row.excerpt,
+              Array.from(row.excerpt).slice(0, 76).join(""),
               row.category,
-              row.categoryKey || row.category,
+              row.categoryKey === row.category ? "" : row.categoryKey || "",
             ]),
           }).replaceAll("<", "\\u003c"),
         }}

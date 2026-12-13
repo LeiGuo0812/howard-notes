@@ -98,6 +98,7 @@ export class PersonalLibrary {
       },
       ...(body !== undefined ? { body: binary ? body : JSON.stringify(body) } : {}),
     }
+    const requestStart = performance.now()
     let response
     // A repeated mutation carries the same operation ID; server receipts make
     // an interrupted acknowledgement safe to retry without another version.
@@ -114,6 +115,10 @@ export class PersonalLibrary {
       throw Object.assign(new Error(value.error || "私密文库暂时不可用。"), {
         status: response.status,
       })
+    if (path === "jobs" && method === "POST") {
+      performance.clearMeasures?.("howard:queued")
+      performance.measure?.("howard:queued", { start: requestStart, end: performance.now() })
+    }
     return value
   }
   async publicSnapshot() {

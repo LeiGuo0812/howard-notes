@@ -1,3 +1,4 @@
+import { deltaCandidates, requireFull } from "./incremental.mjs"
 import path from "path-browserify"
 import { renderLibrary, splitNote } from "../scripts/lib/library-render.mjs"
 import { validateCatalog, safeRelative, REPOSITORY } from "../scripts/lib/catalog.mjs"
@@ -59,6 +60,7 @@ export async function prepareProjection({
   previous,
   now = new Date(),
   onProgress,
+  reusableDocuments,
 }) {
   validateCatalog(catalog)
   validateSite(settings)
@@ -67,9 +69,21 @@ export async function prepareProjection({
     version: 2,
     articles: structuredClone(catalog.articles.filter((article) => article.published)),
   }
+  const incremental = previous?.compact === 1
+  const reusedIds = incremental
+    ? deltaCandidates(previous, publicCatalog, settings, reusableDocuments, {
+        rendererVersion: MARKDOWN_VERSION,
+        excerptVersion: EXCERPT_VERSION,
+        thumbnailVersion: THUMBNAIL_VERSION,
+        cacheEncoding: AST_CACHE_ENCODING,
+      })
+    : new Set()
+  const cached = new Map((previous?.documents || []).map((doc) => [doc.id, doc]))
   const publicSources = new Map()
   for (const article of publicCatalog.articles) {
+    if (reusedIds.has(article.id)) continue
     const bytes = sources.get(article.file)
+    if (incremental && !bytes) requireFull()
     if (!(bytes instanceof Uint8Array)) throw new Error(`找不到公开原文：${article.file}`)
     publicSources.set(article.file, bytes)
   }
@@ -86,11 +100,15 @@ export async function prepareProjection({
     decode,
     assetURLs: assetURLs(publicSources, entries, commit),
   }
-  const cached = new Map((previous?.documents || []).map((doc) => [doc.id, doc]))
   const sourceShas = new Map()
   await Promise.all(
     publicCatalog.articles.map(async (article) => {
-      sourceShas.set(article.id, await gitBlobSha(publicSources.get(article.file)))
+      sourceShas.set(
+        article.id,
+        reusedIds.has(article.id)
+          ? cached.get(article.id).sourceSha
+          : await gitBlobSha(publicSources.get(article.file)),
+      )
     }),
   )
   const excerpts = new Map(
@@ -136,6 +154,10 @@ export async function prepareProjection({
       encode(JSON.stringify([MARKDOWN_VERSION, resolverKey, sourceShas.get(article.id), article])),
     )
     inputs.set(article.id, inputKey)
+    if (reusedIds.has(article.id)) {
+      if (cached.get(article.id).inputKey !== inputKey || !excerpts.has(article.id)) requireFull()
+      continue
+    }
     const old = cached.get(article.id)
     if (
       old?.inputKey !== inputKey ||
@@ -180,6 +202,15 @@ export async function prepareProjection({
   // Source SHA, metadata and the resolver index identify exactly which Markdown needs
   // reparsing. Visibility/name changes invalidate resolutions, including missing targets.
   for (const article of publicCatalog.articles) {
+    if (reusedIds.has(article.id)) {
+      stages.set("notes/" + article.id, {
+        article,
+        doc: cached.get(article.id),
+        tree: null,
+        blocks: null,
+      })
+      continue
+    }
     const sourceBytes = publicSources.get(article.file)
     const old = cached.get(article.id)
     const doc = {
@@ -221,6 +252,11 @@ export async function prepareProjection({
       )
         await compileStage(stage, markdown)
     }
+    if (
+      incremental &&
+      (doc.transclusions.length || JSON.stringify(doc.links) !== JSON.stringify(old?.links))
+    )
+      requireFull()
     stages.set(`notes/${article.id}`, stage)
     onProgress?.({ phase: "compile", completed: stages.size, total: publicCatalog.articles.length })
     // Yield between documents so owner-side navigation/status updates remain responsive.
@@ -239,6 +275,7 @@ export async function prepareProjection({
     visited.add(slug)
     const stage = stages.get(slug)
     if (!stage) return
+    if (reusedIds.has(stage.doc.id)) requireFull()
     if (!stage.tree) {
       try {
         const { tree, blocks } = await decodeAstCache(stage.doc.astCache)
@@ -265,6 +302,11 @@ export async function prepareProjection({
   }
   for (const [slug, stage] of stages) {
     const { doc } = stage
+    if (reusedIds.has(doc.id)) {
+      if (doc.thumbnail)
+        pages.data.articles.find((row) => row.id === doc.id).thumbnail = doc.thumbnail
+      continue
+    }
     doc.renderKey = await digest(encode(JSON.stringify(dependencyKeys(slug).sort())))
     const old = cached.get(doc.id)
     if (old?.renderKey === doc.renderKey && typeof old.html === "string") doc.html = old.html
@@ -330,6 +372,7 @@ export async function prepareProjection({
     }
   }
   for (const doc of documents) {
+    if (reusedIds.has(doc.id)) continue
     const slug = `notes/${doc.id}`
     contentIndex[slug] = {
       slug,
@@ -342,6 +385,7 @@ export async function prepareProjection({
   }
   return {
     version: 1,
+    ...(incremental ? { reusedIds } : {}),
     ...(commit ? { commit } : {}),
     settings: structuredClone(settings),
     catalog: publicCatalog,

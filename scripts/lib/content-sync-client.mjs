@@ -23,8 +23,18 @@ export async function synchronizeContent({
 }) {
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
+      let started = performance.now()
+      const timings = {}
+      const mark = (key) => {
+        const now = performance.now()
+        timings[key] = Math.round(now - started)
+        started = now
+      }
       const live = await request("status")
-      const refresh = live.commit === commit && needsDailyRefresh(await request("blogData"), now)
+      const refresh =
+        live.commit === commit &&
+        !live.clientCalendar &&
+        needsDailyRefresh(await request("blogData"), now)
       if (live.commit === commit && !refresh && !updateShell)
         return { ...live, status: "synchronized", unchanged: true }
       const begun = await request("sync/begin", { commit, force: updateShell || refresh })
@@ -34,8 +44,9 @@ export async function synchronizeContent({
       }
       if (!begun.syncId || !Number.isSafeInteger(begun.revision))
         throw new Error("同步会话不正确。")
+      mark("baselineMs")
       const [previous, shell] = await Promise.all([
-        request("snapshot"),
+        request(begun.incremental === 1 && !updateShell ? "snapshot?view=compact" : "snapshot"),
         updateShell ? null : request("shell"),
       ])
       const confirmed = await request("status")
@@ -46,11 +57,23 @@ export async function synchronizeContent({
         confirmed.commit !== previous.commit
       )
         throw conflict("线上内容在同步准备期间已有更新。")
-      const prepared = await prepare({ previous, shell, begun, now })
+      mark("inputsMs")
+      let prepared
+      try {
+        prepared = await prepare({ previous, shell, begun, now })
+      } catch (error) {
+        if (!previous.compact || error.code !== "FULL_PROJECTION") throw error
+        const full = await request("snapshot")
+        if (full.revision !== previous.revision || full.commit !== previous.commit)
+          throw conflict("完整重建期间线上版本已更新。")
+        prepared = await prepare({ previous: full, shell, begun, now })
+      }
+      mark("renderMs")
       for (const chunk of prepared.chunks)
         await request("sync/chunk", { syncId: begun.syncId, ...chunk })
       for (const chunk of prepared.metadata)
         await request("sync/chunk", { syncId: begun.syncId, ...chunk })
+      mark("uploadMs")
       const result = await request("sync/finish", { syncId: begun.syncId })
       if (
         result.status !== "synchronized" ||
@@ -58,7 +81,8 @@ export async function synchronizeContent({
         result.revision !== begun.revision
       )
         throw new Error("服务器尚未确认同步结果，请重试。")
-      return { ...result, ...prepared.summary }
+      mark("activateMs")
+      return { ...result, ...prepared.summary, timings }
     } catch (error) {
       if (error.status !== 409 || attempt + 1 >= attempts) throw error
       await wait(250 * (attempt + 1))
