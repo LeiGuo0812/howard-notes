@@ -3152,6 +3152,20 @@
       "featured": false,
       "published": true,
       "attachments": []
+    },
+    {
+      "id": "note-fccf746b-f7f5-453e-8d14-53096017e0d5",
+      "file": "notes/网页新建/note-fccf746b-f7f5-453e-8d14-53096017e0d5.md",
+      "title": "文献计量学（Bibliometrics）核心分析方法学习笔记",
+      "description": "",
+      "category": "编程与数据处理",
+      "date": "2026-12-13",
+      "created": "2026-12-13",
+      "modified": "2026-12-13",
+      "tags": [],
+      "featured": false,
+      "published": true,
+      "attachments": []
     }
   ]
 }
