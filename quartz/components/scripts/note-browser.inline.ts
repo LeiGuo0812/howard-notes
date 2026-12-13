@@ -74,6 +74,12 @@ function setupNoteBrowser() {
   setupMemories()
   setupArticleShare()
   const hideThumbnail = (image: HTMLImageElement) => {
+    if (image.dataset.original) {
+      const original = image.dataset.original
+      delete image.dataset.original
+      image.src = original
+      return
+    }
     const wrapper = image.closest<HTMLElement>(".article-thumbnail")
     if (wrapper) wrapper.hidden = true
   }

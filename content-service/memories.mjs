@@ -1,3 +1,4 @@
+import { memoryPreviewText } from "../scripts/lib/memory-preview.mjs"
 import { sessionResponse } from "./session.mjs"
 import { githubMemoryAttachmentUrl } from "../scripts/lib/memory-attachment-storage.mjs"
 
@@ -755,6 +756,36 @@ export async function memoriesResponse(request, env, db, path, authorize) {
       return await fileRead(request, env, db, suffix.slice(6), auth.owner, auth.headers)
     }
     if (!writing && (!suffix || suffix === "tags")) {
+      if (!suffix && url.searchParams.get("view") === "preview") {
+        // Fixed visibility, limit and order. No per-tag, month or total aggregates.
+        const previewURL = new URL(url.origin + url.pathname)
+        const filter = condition(previewURL, auth.owner)
+        const { order } = orderOf(previewURL)
+        const rows = await db
+          .prepare(
+            "SELECT id,body FROM memory_cards" + filter.where + " ORDER BY " + order + " LIMIT 4",
+          )
+          .bind(...filter.values)
+          .all()
+        return json(
+          {
+            owner: auth.owner,
+            memories: rows.results.map(({ id, body }) => {
+              const { created, status, visibility, tags, content } = JSON.parse(body)
+              return {
+                id,
+                created,
+                status,
+                visibility,
+                tags: tags.slice(0, 4),
+                content: memoryPreviewText(content),
+              }
+            }),
+          },
+          200,
+          auth.headers,
+        )
+      }
       let filter = condition(url, auth.owner)
       const tags = await db
         .prepare(

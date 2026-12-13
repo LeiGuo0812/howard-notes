@@ -1073,3 +1073,41 @@ test("migrated attachments redirect without chunk reads and preserve private aut
     .run()
   assert.equal((await f.owner(path)).status, 200)
 })
+
+test("home preview bounds its single query, never exposes private data or raw attachments", async () => {
+  const f = fixture()
+  await f.importCards([
+    card(1, {
+      created: "2025-06-01T01:23:45.000Z",
+      pinned: true,
+      visibility: "PRIVATE",
+      content: "SECRET",
+    }),
+    card(2, { status: "ARCHIVED", pinned: true }),
+    ...[3, 4, 5, 6, 7].map((id) => card(id, { content: "**notebook** #tag " + "x".repeat(400) })),
+  ])
+  f.queries.length = 0
+  const path = "memories?view=preview&status=ALL&pageSize=999"
+  const response = await f.call(path)
+  const result = await response.json()
+  assert.equal(result.memories.length, 4)
+  assert.equal(result.tags, undefined)
+  assert.equal(f.queries.filter((q) => /memory_cards/.test(q.sql)).length, 1)
+  assert(!f.queries.some((q) => /count\(|json_each/i.test(q.sql)))
+  for (const m of result.memories) {
+    assert.equal(m.status, "NORMAL")
+    assert.equal(m.visibility, "PUBLIC")
+    assert.equal(m.content.length, 220)
+    assert.deepEqual(Object.keys(m).sort(), [
+      "content",
+      "created",
+      "id",
+      "status",
+      "tags",
+      "visibility",
+    ])
+  }
+  const own = await (await f.owner(path)).json()
+  assert(own.memories.some((m) => m.content === "SECRET"))
+  assert(own.memories.every((m) => m.status === "NORMAL"))
+})

@@ -577,7 +577,7 @@ export async function createMaintenanceWorkspace({
       showProgress("操作正在后台进行，可以收起窗口继续阅读。")
       return
     }
-    if (action !== "settings" && !workspace.isLibraryReady())
+    if (!["settings", "trash"].includes(action) && !workspace.isLibraryReady())
       showProgress("正在读取文章文库，页面设置仍可使用…")
     await workspace.prepare(action)
     if (serial !== actionSerial || !account || performance.now() >= sessionDeadline) return
@@ -632,8 +632,8 @@ export async function createMaintenanceWorkspace({
   })
   return {
     connect: (credentials, options) => workspace.connect(credentials, options),
-    prepare: (action) => workspace.prepare(action),
-    isReady: (action) => action === "settings" || workspace.isLibraryReady(),
+    prepare: (action, onRows) => workspace.prepare(action, onRows),
+    isReady: (action) => ["settings", "trash"].includes(action) || workspace.isLibraryReady(),
     // Preserve an unsaved editor while withholding expired-session controls.
     expireSession() {
       workspace.cancelConnection()

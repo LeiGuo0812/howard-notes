@@ -222,13 +222,22 @@
               ><button id="reload-settings" type="button">重新载入</button
               ><button id="export-settings" type="button">导出</button
               ><button id="save-layout-draft" type="button">暂存草稿</button
-              ><button id="restore-settings" type="button">恢复上一版</button
-              ><button id="save-settings" class="primary" type="submit">发布页面</button>
+              ><button id="restore-settings" type="button">恢复上一版</button>
             </div>
           </div>
+          <nav class="settings-groups" aria-label="页面设置分组">
+            <button type="button" data-settings-group="home" aria-pressed="true">首页</button>
+            <button type="button" data-settings-group="appearance" aria-pressed="false">
+              外观
+            </button>
+            <button type="button" data-settings-group="content" aria-pressed="false">内容</button>
+            <button type="button" data-settings-group="maintenance" aria-pressed="false">
+              维护
+            </button>
+          </nav>
           <div class="settings-grid">
             <div class="settings-fields">
-              <fieldset>
+              <fieldset data-settings-pane="maintenance" hidden>
                 <legend>图片托管</legend>
                 <div class="fields">
                   <label
@@ -262,7 +271,7 @@
                   <span id="image-host-state" role="status" class="small"></span>
                 </div>
               </fieldset>
-              <fieldset>
+              <fieldset data-settings-pane="home">
                 <legend>首页</legend>
                 <div class="fields">
                   <label
@@ -297,7 +306,7 @@
                 >
                 <div id="section-settings" class="ordered-settings"></div>
               </fieldset>
-              <fieldset>
+              <fieldset data-settings-pane="appearance" hidden>
                 <legend>模板与样式</legend>
                 <div class="fields">
                   <label>配色方案<select data-setting="design.palette"></select></label>
@@ -375,7 +384,7 @@
                 <p class="small">使用设备已安装的字体，缺少时自动回退。</p>
                 <button id="reset-design" type="button">恢复默认样式</button>
               </fieldset>
-              <fieldset>
+              <fieldset data-settings-pane="content" hidden>
                 <legend>专题标签</legend>
                 <div id="topic-settings" class="ordered-settings"></div>
                 <div class="add-topic">
@@ -388,11 +397,11 @@
                   </button>
                 </div>
               </fieldset>
-              <fieldset>
+              <fieldset data-settings-pane="content" hidden>
                 <legend>文章入口</legend>
                 <div id="collection-settings" class="ordered-settings"></div>
               </fieldset>
-              <fieldset>
+              <fieldset data-settings-pane="content" hidden>
                 <legend>站点与导航</legend>
                 <div class="fields">
                   <label>站点名称<input data-setting="brand.name" maxlength="40" required /></label
@@ -402,7 +411,7 @@
                 </div>
                 <div id="navigation-settings" class="ordered-settings"></div>
               </fieldset>
-              <fieldset>
+              <fieldset data-settings-pane="content" hidden>
                 <legend>关于页</legend>
                 <label>页面标题<input data-setting="about.title" maxlength="80" required /></label
                 ><label
@@ -455,8 +464,14 @@
               </div>
             </aside>
           </div>
+          <div class="settings-actions">
+            <button type="button" id="toggle-settings-preview" hidden aria-pressed="false">
+              查看预览
+            </button>
+            <button id="save-settings" class="primary" type="submit">发布页面</button>
+          </div>
         </form>
-        <div id="backup-manager"></div>
+        <div id="backup-manager" hidden></div>
       </section>
       <div id="status" role="status" aria-live="polite" hidden></div>
     </main>

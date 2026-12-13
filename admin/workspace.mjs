@@ -326,6 +326,7 @@ export function createWorkspace(root, options = {}) {
     return sync
   }
   const settings = createSettings({
+    onMaintenance: () => void backups?.load().catch((error) => message(error.message, true)),
     root,
     siteBase,
     getSnapshot: () => ({ ...publicLibrarySnapshot(snapshot), client }),
@@ -656,6 +657,7 @@ export function createWorkspace(root, options = {}) {
               await reportSaved({ kind: "draft", articleId: record.recovery.id })
               return
             }
+            await prepareLibrary()
             const result = await client.restoreTrash(record, snapshot)
             snapshot = result.snapshot
             trashRecords = trashRecords.filter((item) => item.id !== record.id)
@@ -695,6 +697,7 @@ export function createWorkspace(root, options = {}) {
           async () => {
             if (record.local) removeLocalTrash(storage, record.id)
             else {
+              await prepareLibrary()
               const result = await client.purgeTrash(record, snapshot)
               snapshot = result.snapshot
               trashRecords = trashRecords.filter((item) => item.id !== record.id)
@@ -1002,8 +1005,6 @@ export function createWorkspace(root, options = {}) {
     $("workspace").hidden = mode === "settings" || mode === "trash"
     $("settings-workspace").hidden = mode !== "settings"
     settings.setVisible(visible && mode === "settings")
-    if (mode === "settings" && backups)
-      void backups.load().catch((error) => message(error.message, true))
     if (mode === "trash") {
       for (const tab of ["tab-articles", "tab-private", "tab-drafts", "tab-settings"])
         $(tab).setAttribute("aria-current", "false")
@@ -1030,7 +1031,7 @@ export function createWorkspace(root, options = {}) {
       if (job.status === "completed" && !queuedJobs.has(job.id)) completedJobs.add(job.id)
     monitorJobs()
   }
-  async function prepareLibrary() {
+  async function prepareLibrary(onRows) {
     if (!client || disposed) throw new Error("请登录后再打开文章文库。")
     if (client.personalReady) {
       if (snapshot !== client.currentSnapshot) {
@@ -1044,7 +1045,9 @@ export function createWorkspace(root, options = {}) {
       const connection = client,
         epoch = connectionEpoch
       const pending = (async () => {
-        const loaded = await connection.ensureSnapshot()
+        const loaded = await connection.ensureSnapshot(
+          typeof onRows === "function" ? onRows : undefined,
+        )
         if (disposed || client !== connection || connectionEpoch !== epoch || !connection.token)
           throw new Error("登录状态已变化，已取消文库载入。")
         snapshot = loaded
@@ -1063,10 +1066,10 @@ export function createWorkspace(root, options = {}) {
     }
     await libraryPromise
   }
-  async function prepare(mode) {
-    if (mode !== "settings") await prepareLibrary()
+  async function prepare(mode, onRows) {
+    if (mode !== "settings" && mode !== "trash") await prepareLibrary(onRows)
   }
-  async function connect(credentials, { mode = "articles" } = {}) {
+  async function connect(credentials, { mode = "articles", onRows } = {}) {
     if (!credentials) return
     if (busy || disposed) throw new Error("操作正在进行，请稍后重新登录。")
     const epoch = ++connectionEpoch
@@ -1081,9 +1084,29 @@ export function createWorkspace(root, options = {}) {
       tokenExpiresAt: credentials.expiresAt,
     })
     try {
+      const authorized = connection.authenticate()
+      const showRows = onRows
+        ? (scope, rows) => {
+            void authorized
+              .then((account) => {
+                if (
+                  !disposed &&
+                  connectionEpoch === epoch &&
+                  account === credentials.login &&
+                  connection.token
+                )
+                  onRows(scope, rows)
+              })
+              .catch(() => {})
+          }
+        : undefined
       const [account, loaded] = await Promise.all([
-        connection.authenticate(),
-        client ? null : mode === "settings" ? connection.settingsSnapshot() : connection.snapshot(),
+        authorized,
+        client
+          ? null
+          : ["settings", "trash"].includes(mode)
+            ? connection.settingsSnapshot()
+            : connection.snapshot(showRows),
       ])
       assertCurrent()
       if (credentials.login && credentials.login !== account) {
@@ -1124,7 +1147,7 @@ export function createWorkspace(root, options = {}) {
           },
         })
         settings.load(snapshot)
-        showMode(mode === "settings" ? "settings" : "articles")
+        showMode(["settings", "trash"].includes(mode) ? "settings" : "articles")
       } else {
         // Reauthentication preserves unsaved text/settings and their original conflict baselines.
         connection.currentSnapshot = client.currentSnapshot || snapshot
@@ -1198,7 +1221,7 @@ export function createWorkspace(root, options = {}) {
   const selectMode = (mode) => {
     const serial = ++modeSerial
     if (!client || busy) return
-    if (mode === "settings" || client.personalReady) return showMode(mode)
+    if (["settings", "trash"].includes(mode) || client.personalReady) return showMode(mode)
     const connection = client,
       epoch = connectionEpoch
     return action(() => prepareLibrary(), { label: "正在读取文章文库…" }).then(() => {
@@ -1792,7 +1815,10 @@ export function createWorkspace(root, options = {}) {
     isLibraryReady: () => !!client?.personalReady && !snapshot?.settingsOnly,
     openArticle: requestArticle,
     showMode: (mode) =>
-      !busy && client && (mode === "settings" || client.personalReady) && showMode(mode),
+      !busy &&
+      client &&
+      (["settings", "trash"].includes(mode) || client.personalReady) &&
+      showMode(mode),
     newArticle,
     dirty,
     isBusy: () => busy,

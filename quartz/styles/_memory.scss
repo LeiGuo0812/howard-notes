@@ -1123,3 +1123,13 @@
     transition: none;
   }
 }
+
+.memory-attachment img[width] {
+  height: auto;
+  object-fit: contain;
+}
+.memory-attachment img:not([width]),
+.memory-card-body img:not([width]) {
+  aspect-ratio: auto 4/3;
+  object-fit: contain;
+}

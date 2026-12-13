@@ -113,7 +113,7 @@ export async function createMaintenance({
     changed()
     if (panel) await openWorkspace("settings")
   }
-  async function openWorkspace(action = "articles") {
+  async function openWorkspace(action = "articles", onRows) {
     if (!panelPromise) {
       // Begin immutable template and stylesheet requests with the module,
       // rather than adding another network round trip after it has arrived.
@@ -166,13 +166,13 @@ export async function createMaintenance({
     while (credentials && instance.getOwnerAccess()?.token !== credentials.token) {
       if (!connectionPromise) {
         const access = credentials
-        connectionPromise = instance.connect(access, { mode: action }).finally(() => {
+        connectionPromise = instance.connect(access, { mode: action, onRows }).finally(() => {
           connectionPromise = null
         })
       }
       await connectionPromise
     }
-    if (credentials) await instance.prepare?.(action)
+    if (credentials) await instance.prepare?.(action, onRows)
     return instance
   }
   async function login(reconnect = false) {
@@ -262,7 +262,15 @@ export async function createMaintenance({
     }
     try {
       view.setStatus("正在加载维护界面和设置…")
-      const instance = await openWorkspace(action)
+      const instance = await openWorkspace(action, (scope, rows) => {
+        if (
+          scope === action &&
+          currentOpening(serial, token) &&
+          view.isVisible() &&
+          performance.now() < deadline
+        )
+          view.showRows?.(rows)
+      })
       if (!currentOpening(serial, token) || !view.isVisible()) {
         if (hiddenOpening(view, token)) view.setStatus("维护界面已就绪，可重新打开。")
         return

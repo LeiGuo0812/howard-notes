@@ -1,3 +1,4 @@
+import { articlePreview } from "../../scripts/lib/list-thumbnail.mjs"
 import { QuartzComponent, QuartzComponentProps } from "./types"
 import { FullSlug, pathToRoot, resolveRelative, simplifySlug } from "../util/path"
 import { PageFrame } from "./frames/types"
@@ -837,10 +838,14 @@ function ListingPage({ props, listing }: { props: QuartzComponentProps; listing:
               {row.thumbnail && (
                 <span class="article-thumbnail" aria-hidden="true">
                   <img
+                    data-original={
+                      articlePreview(row.thumbnail.src) ? row.thumbnail.src : undefined
+                    }
                     src={
-                      /^(?:https?:\/\/|\/)/i.test(row.thumbnail.src)
+                      articlePreview(row.thumbnail.src) ??
+                      (/^(?:https?:\/\/|\/)/i.test(row.thumbnail.src)
                         ? row.thumbnail.src
-                        : `${root(props)}/${row.thumbnail.src}`
+                        : `${root(props)}/${row.thumbnail.src}`)
                     }
                     alt=""
                     loading="lazy"

@@ -209,3 +209,26 @@ test("private, read-only and unauthorized repositories cannot accept uploads; ex
     (error) => error.status === 401 && error.code !== "IMAGE_PERMISSION",
   )
 })
+
+test("public memory previews are atomic, size-bounded and fall back to the pinned original", async () => {
+  const { memoryThumbnail, displayMemoryImage } = await import("./preview-image.mjs")
+  const one = await prepareImage(file())
+  one.preview = { ...one, width: 512, height: 320 }
+  const { host, calls } = fixture()
+  const [image] = await host.upload([one])
+  const thumb = memoryThumbnail(image.url)
+  assert.equal(thumb.width, 512)
+  assert.equal(thumb.height, 320)
+  assert.equal(thumb.src, image.url.split("#")[0].replace("/img/", "/img/previews/v1/") + ".webp")
+  assert.equal(
+    calls.filter((c) => c.endpoint.endsWith("/git/commits") && c.method === "POST").length,
+    1,
+  )
+  const item = Object.assign(new EventTarget(), { dataset: {} })
+  displayMemoryImage(item, image.url)
+  assert.equal(item.src, thumb.src)
+  item.dispatchEvent(new Event("error"))
+  assert.equal(item.src, image.url)
+  assert.equal(memoryThumbnail("https://example.org/external.jpg"), undefined)
+  assert.equal(memoryThumbnail("/howard-notes/api/content/personal/files/1"), undefined)
+})

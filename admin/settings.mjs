@@ -39,6 +39,7 @@ export function createSettings({
   action,
   message,
   onSaved,
+  onMaintenance,
   refresh,
 }) {
   const ownerSnapshot = getSnapshot,
@@ -344,6 +345,11 @@ export function createSettings({
     renderRows()
     changed()
     preview.load()
+  }
+  let requestedAuthorization = false
+  function loadAuthorization() {
+    if (requestedAuthorization) return
+    requestedAuthorization = true
     fetch(new URL("admin/auth-config.json", siteBase), { cache: "no-store" })
       .then((response) => response.json())
       .then((config) => {
@@ -353,8 +359,100 @@ export function createSettings({
         $("authorize-images").href = link.href
         $("authorize-images").hidden = false
       })
-      .catch(() => {})
+      .catch(() => {
+        requestedAuthorization = false
+      })
   }
+  const workspace = $("settings-workspace")
+  const toggle = $("toggle-settings-preview")
+  const groups = workspace.querySelectorAll("[data-settings-group]")
+  const panes = workspace.querySelectorAll("[data-settings-pane]")
+  const paneScroll = new Map()
+  let firstDevice = true
+  function scroller() {
+    for (let el = workspace; el; el = el.parentElement || el.getRootNode()?.host)
+      if (/auto|scroll/.test(getComputedStyle(el).overflowY)) return el
+    return document.scrollingElement
+  }
+  function savePosition() {
+    paneScroll.set(group, scroller()?.scrollTop || 0)
+  }
+  function restorePosition() {
+    const target = scroller()
+    if (target) target.scrollTop = paneScroll.get(group) || 0
+  }
+  let group = "home",
+    active = false,
+    compact = false,
+    showingPreview = false,
+    maintenanceOpen = false
+  function display() {
+    const viewing = compact && showingPreview
+    workspace.classList.toggle("is-compact", compact)
+    workspace.classList.toggle("is-viewing", viewing)
+    toggle.hidden = !compact
+    toggle.textContent = viewing ? "返回编辑" : "查看预览"
+    toggle.setAttribute("aria-pressed", String(viewing))
+    for (const button of groups)
+      button.setAttribute("aria-pressed", String(group === button.dataset.settingsGroup))
+    for (const pane of panes) pane.hidden = group !== pane.dataset.settingsPane
+    const maintenance = active && group === "maintenance" && !viewing
+    $("backup-manager").hidden = !maintenance
+    if (maintenance && !maintenanceOpen) {
+      loadAuthorization()
+      onMaintenance?.()
+    }
+    maintenanceOpen = maintenance
+    preview.setActive(active && (!compact || viewing))
+  }
+  function measure() {
+    const width = workspace.clientWidth
+    if (!width) return
+    compact = width < 880 || window.innerWidth < 1000
+    if (firstDevice) {
+      $("preview-device").value = width < 560 ? "mobile" : compact ? "tablet" : "desktop"
+      firstDevice = false
+    }
+    if (!compact) showingPreview = false
+  }
+  const layout = new ResizeObserver(() => {
+    const before = compact
+    measure()
+    if (before !== compact) display()
+  })
+  layout.observe(workspace)
+  function choose(next) {
+    if (!showingPreview) savePosition()
+    group = next
+    showingPreview = false
+    display()
+    restorePosition()
+  }
+  for (const button of groups) listen(button, "click", () => choose(button.dataset.settingsGroup))
+  listen(toggle, "click", () => {
+    if (!showingPreview) savePosition()
+    showingPreview = !showingPreview
+    display()
+    if (showingPreview) workspace.querySelector(".settings-grid").scrollIntoView({ block: "start" })
+    else restorePosition()
+  })
+  // Native validation must be able to focus the first invalid field, even
+  // when it lives in a different group or behind the mobile preview.
+  let revealing = false
+  listen(
+    $("site-form"),
+    "invalid",
+    (event) => {
+      const pane = event.target.closest("[data-settings-pane]")
+      if (!pane || revealing) return
+      revealing = true
+      choose(pane.dataset.settingsPane)
+      setTimeout(() => {
+        revealing = false
+      })
+    },
+    { capture: true },
+  )
   $("test-image-host").onclick = () =>
     action(async () => {
       $("image-host-state").textContent = "正在检查…"
@@ -401,11 +499,10 @@ export function createSettings({
     if ($("settings-state").textContent === "草稿已暂存") message("布局草稿已保存在当前浏览器。")
   }
   $("reset-design").onclick = () => {
-    working.design = {
-      ...DEFAULT_DESIGN,
-      accentColor: ACCENT_COLORS[working.accent][0],
-      darkAccentColor: ACCENT_COLORS[working.accent][1],
-    }
+    working = applySitePalette(
+      { ...working, design: { ...DEFAULT_DESIGN, lineHeight: 1.87 } },
+      "mist-blue",
+    )
     bindFields()
     changed()
   }
@@ -483,10 +580,14 @@ export function createSettings({
     load,
     dirty,
     setVisible(value) {
-      preview.setActive(value)
+      active = !!value
+      if (active) measure()
+      if (!active) showingPreview = false
+      display()
     },
     dispose() {
       disposed = true
+      layout.disconnect()
       listeners.abort()
       for (const cleanup of dragCleanups) cleanup()
       preview.dispose()

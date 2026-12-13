@@ -1,3 +1,4 @@
+import { requestOwnerAccess } from "./owner-access.mjs"
 import { mountHomeMemoryPreviews } from "./home-memory-previews.mjs"
 
 let modulePromise
@@ -28,11 +29,32 @@ export function setupMemories() {
   const request = ++version
   mountedHub = hub
   const base = new URL(hub.dataset.memoryBase, location.href)
-  // Public configuration is independent of the versioned client. Do not read
-  // any cards until that client has resolved visibility and the login state.
-  const runtimeConfig = fetch(new URL("runtime-config.json", base), { cache: "no-store" }).catch(
-    () => null,
-  )
+  // Overlap only the anonymous default page with the versioned client.
+  const shouldPrefetch = !location.search && !requestOwnerAccess()?.token
+  let prefetchConfig
+  const runtimeConfig = fetch(new URL("runtime-config.json", base), { cache: "no-store" })
+    .catch(() => null)
+    .then((response) => {
+      if (shouldPrefetch) prefetchConfig = response?.clone()
+      return response
+    })
+  const initialPage = {}
+  if (shouldPrefetch) {
+    initialPage.result = runtimeConfig
+      .then(async (response) => {
+        if (!response?.ok || request !== version || !hub.isConnected) return
+        const config = await prefetchConfig.json()
+        if (!config.enabled || requestOwnerAccess()?.token) return
+        const url = new URL(config.apiBase, base)
+        if (url.origin !== location.origin) return
+        initialPage.url =
+          url.href.replace(/\/$/, "") +
+          "/memories?page=1&pageSize=20&sort=created-desc&q=&tag=&status=NORMAL"
+        const page = await fetch(initialPage.url, { cache: "no-store", credentials: "omit" })
+        if (page.ok) return page.json()
+      })
+      .catch(() => null)
+  }
   if (!modulePromise) {
     modulePromise = (async () => {
       const response = await fetch(new URL("memory-assets/manifest.json", base), {
@@ -52,7 +74,7 @@ export function setupMemories() {
     .then(async ({ mountMemories }) => {
       if (request !== version || !hub.isConnected) return
       controller?.destroy()
-      controller = await mountMemories(hub, { siteBase: base.href, runtimeConfig })
+      controller = await mountMemories(hub, { siteBase: base.href, runtimeConfig, initialPage })
       window.addCleanup?.(() => {
         version++
         controller?.destroy()

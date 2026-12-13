@@ -1378,3 +1378,59 @@ body > main > .publication-status {
     color: var(--accent);
   }
 }
+
+.settings-groups,
+.settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+}
+.settings-groups {
+  margin: 0 0 16px;
+  max-width: 480px;
+}
+.settings-groups button {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border-color: transparent;
+  padding-inline: 6px;
+}
+.settings-groups button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--wash);
+  border-color: var(--line);
+  font-weight: 650;
+}
+.settings-actions {
+  position: sticky;
+  z-index: 5;
+  bottom: 8px;
+  width: fit-content;
+  margin: 16px 0 0 auto;
+  box-shadow: 0 6px 22px rgb(23 45 68 / 0.1);
+}
+.settings-workspace.is-compact .settings-grid {
+  display: block;
+}
+.settings-workspace.is-compact:not(.is-viewing) .layout-preview-panel,
+.settings-workspace.is-viewing :is(.settings-fields, .settings-groups) {
+  display: none;
+}
+.settings-workspace.is-compact .settings-actions {
+  width: 100%;
+}
+.settings-workspace.is-compact .settings-actions button {
+  flex: 1;
+}
+.settings-workspace.is-compact .layout-preview-panel:not(.expanded) {
+  position: static;
+  width: 100%;
+}
+.settings-workspace.is-compact .settings-fields fieldset:last-of-type {
+  margin-bottom: 0;
+}

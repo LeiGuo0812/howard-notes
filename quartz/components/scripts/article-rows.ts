@@ -1,3 +1,4 @@
+import { articlePreview } from "../../../scripts/lib/list-thumbnail.mjs"
 // A list keeps only the active page in the DOM. Timeline builds its full set
 // only after the visitor asks for it. Both views use the same public data.
 export type ListingItem = {
@@ -91,7 +92,9 @@ export function articleLink(row: ListingItem, field: "modified" | "created") {
     image.height = 96
     image.referrerPolicy = "no-referrer"
     image.dataset.articleThumbnail = ""
-    image.src = row.thumbnail
+    const preview = articlePreview(row.thumbnail)
+    if (preview) image.dataset.original = row.thumbnail
+    image.src = preview || row.thumbnail
     wrapper.append(image)
     link.append(wrapper)
   }

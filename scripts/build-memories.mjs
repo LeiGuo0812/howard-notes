@@ -10,6 +10,7 @@ export async function buildMemories() {
     outdir,
     entryNames: "memory-[hash]",
     bundle: true,
+    splitting: true,
     format: "esm",
     minify: true,
     platform: "browser",

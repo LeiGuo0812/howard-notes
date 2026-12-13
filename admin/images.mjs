@@ -23,6 +23,32 @@ export async function prepareImage(file, { binaryOnly = false } = {}) {
   // Private uploads use the original binary. Avoid a second read, SHA-1
   // calculation and base64 expansion on the browser's interaction thread.
   if (binaryOnly) return { bytes, sha256: digest, alt, extension: ext }
+  const image = { ...(await gitBlob(bytes)), file: digest + "." + ext, alt }
+  if (file.size > 24000 && typeof createImageBitmap === "function" && ext !== "gif") {
+    let bitmap
+    try {
+      bitmap = await createImageBitmap(file)
+      const factor = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height))
+      const canvas = document.createElement("canvas")
+      canvas.width = Math.max(1, Math.round(bitmap.width * factor))
+      canvas.height = Math.max(1, Math.round(bitmap.height * factor))
+      canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/webp", 0.76))
+      if (blob?.type === "image/webp" && blob.size < file.size)
+        image.preview = {
+          ...(await gitBlob(new Uint8Array(await blob.arrayBuffer()))),
+          width: canvas.width,
+          height: canvas.height,
+        }
+    } catch {
+      // Optional browser codecs must not prevent the original upload.
+    } finally {
+      bitmap?.close()
+    }
+  }
+  return image
+}
+async function gitBlob(bytes) {
   const prefix = new TextEncoder().encode(`blob ${bytes.length}\0`)
   const object = new Uint8Array(prefix.length + bytes.length)
   object.set(prefix)
@@ -31,12 +57,7 @@ export async function prepareImage(file, { binaryOnly = false } = {}) {
   let binary = ""
   for (let offset = 0; offset < bytes.length; offset += 8192)
     binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192))
-  return {
-    file: `${digest}.${ext}`,
-    blobSha,
-    base64: btoa(binary),
-    alt,
-  }
+  return { blobSha, base64: btoa(binary) }
 }
 
 export class GitHubImageHost {
@@ -95,10 +116,21 @@ export class GitHubImageHost {
     const tree = await this.request(`/git/trees/${head.tree.sha}?recursive=1`)
     if (tree.truncated) throw new Error("图片仓库目录过大，未能取得完整文件列表。")
     const entries = new Map(tree.tree.map((item) => [item.path, item]))
-    const targets = [...unique.values()].map((image) => ({
-      image,
-      path: [this.settings.directory, image.file].filter(Boolean).join("/"),
-    }))
+    const targets = [],
+      ready = new Set()
+    for (const image of unique.values()) {
+      const directory = this.settings.directory
+      targets.push({ image, path: [directory, image.file].filter(Boolean).join("/") })
+      if (image.preview) {
+        const path = [directory, "previews/v1", image.file + ".webp"].filter(Boolean).join("/")
+        // Different browsers may encode a different WebP. Never replace an
+        // existing derivative or assume it belongs to this source.
+        if (!entries.has(path) || entries.get(path).sha === image.preview.blobSha) {
+          targets.push({ image: image.preview, path })
+          ready.add(image.file)
+        }
+      }
+    }
     for (const { image, path } of targets) {
       const previous = entries.get(path)
       if (previous && (previous.type !== "blob" || previous.sha !== image.blobSha))
@@ -134,7 +166,11 @@ export class GitHubImageHost {
     }
     return images.map((image) => ({
       ...image,
-      url: imageLink(this.settings, commitSha, image.file),
+      url:
+        imageLink(this.settings, commitSha, image.file) +
+        (ready.has(image.file)
+          ? "#hn-preview=" + image.preview.width + "x" + image.preview.height
+          : ""),
     }))
   }
 }

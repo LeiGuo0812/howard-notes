@@ -1,20 +1,12 @@
 import { marked } from "marked"
 import DOMPurify from "dompurify"
-import { formatSelection } from "./formatting.mjs"
-import { createPanelWindow } from "./panel-window.mjs"
 import { requestOwnerAccess } from "./owner-access.mjs"
-import { createMemoryTagInput } from "./tag-input.mjs"
 import { mountPagination } from "../scripts/lib/pagination.mjs"
 import { githubMemoryAttachmentUrl } from "../scripts/lib/memory-attachment-storage.mjs"
 import { createDurableDraftController } from "./durable-drafts.mjs"
 import { memoryRecoveryRecord, validatedMemoryRecovery } from "./memory-recovery.mjs"
 import { readPersonalPages } from "./personal-pages.mjs"
-import {
-  clipboardMemoryImages,
-  createMemoryImageUploader,
-  loadMemoryImageHostSettings,
-  moveMemoryImageAnchor,
-} from "./memory-image-upload.mjs"
+import { displayMemoryImage } from "./preview-image.mjs"
 
 const PAGE_SIZE = 20
 const timelineMonth = new Intl.DateTimeFormat("en-CA", {
@@ -72,7 +64,7 @@ function createElement(tag, className, text) {
 }
 
 // Original implementation: no Memos or third-party component source is copied.
-export function mountMemories(hub, { siteBase, runtimeConfig }) {
+export function mountMemories(hub, { siteBase, runtimeConfig, initialPage }) {
   const get = (selector) => hub.querySelector(selector)
   const list = get("#memory-cards"),
     timeline = get("#memory-timeline"),
@@ -179,10 +171,12 @@ export function mountMemories(hub, { siteBase, runtimeConfig }) {
       epoch === authEpoch &&
       identity === accessIdentity(requestOwnerAccess())
     if (!identity || !stillAuthorized()) throw new Error("请重新登录后上传图片。")
-    const [{ GitHubLibrary }, { GitHubImageHost }] = await Promise.all([
-      import("./github.mjs"),
-      import("./images.mjs"),
-    ])
+    const [{ loadMemoryImageHostSettings }, { GitHubLibrary }, { GitHubImageHost }] =
+      await Promise.all([
+        import("./memory-image-upload.mjs"),
+        import("./github.mjs"),
+        import("./images.mjs"),
+      ])
     if (!stillAuthorized() || signal.aborted) throw new Error("图片上传已停止。")
     if (!imageHostState || imageHostState.identity !== identity) {
       clearImageHost()
@@ -579,10 +573,7 @@ export function mountMemories(hub, { siteBase, runtimeConfig }) {
     for (const image of element.querySelectorAll("img")) {
       const url = originalImage(image.getAttribute("src"))
       if (!url) image.removeAttribute("src")
-      else image.src = url
-      image.loading = "lazy"
-      image.decoding = "async"
-      image.referrerPolicy = "no-referrer"
+      else displayMemoryImage(image, url)
     }
     for (const link of element.querySelectorAll("a")) {
       const url = originalImage(link.getAttribute("href"))
@@ -657,6 +648,17 @@ export function mountMemories(hub, { siteBase, runtimeConfig }) {
     }
     const body = createElement("div", "memory-card-body")
     renderMarkdown(body, memory.content, memory.attachments)
+    for (const image of body.querySelectorAll("img[data-full-size]")) {
+      if (image.closest("a")) continue
+      const link = createElement("a", "memory-open-original")
+      link.href = image.dataset.fullSize
+      link.target = "_blank"
+      link.rel = "noopener noreferrer"
+      link.setAttribute("data-router-ignore", "")
+      link.setAttribute("aria-label", "查看原图")
+      image.replaceWith(link)
+      link.append(image)
+    }
     card.append(header, body)
     if (memory.content?.length > 800 || (memory.content?.split("\n").length || 0) > 16) {
       card.classList.add("is-collapsed")
@@ -667,7 +669,9 @@ export function mountMemories(hub, { siteBase, runtimeConfig }) {
       card.append(expand)
     }
     const usedResources = new Set(
-      [...body.querySelectorAll("img,a")].map((item) => item.src || item.href),
+      [...body.querySelectorAll("img,a")].map(
+        (item) => item.dataset.fullSize || item.src || item.href,
+      ),
     )
     const attachments = createElement("div", "memory-attachments")
     for (const attachment of memory.attachments || []) {
@@ -684,11 +688,8 @@ export function mountMemories(hub, { siteBase, runtimeConfig }) {
         /\.(png|jpe?g|webp|gif|avif|heic)$/i.test(name)
       ) {
         const image = createElement("img")
-        image.src = url
         image.alt = name
-        image.loading = "lazy"
-        image.decoding = "async"
-        image.referrerPolicy = "no-referrer"
+        displayMemoryImage(image, url)
         link.append(image)
       } else link.textContent = `↗ ${name}`
       attachments.append(link)
@@ -816,7 +817,17 @@ export function mountMemories(hub, { siteBase, runtimeConfig }) {
       if (state.month) parameters.set("month", state.month)
     }
     try {
-      const result = await requestJson(`?${parameters}`, { signal: pendingFetch.signal })
+      const early = initialPage
+      initialPage = null
+      const warm =
+        serial === 1 && early?.url === apiBase + "?" + parameters && !requestOwnerAccess()?.token
+          ? await early.result
+          : null
+      if (!alive || serial !== request) return
+      const result =
+        warm && warm.owner === false && !requestOwnerAccess()?.token
+          ? warm
+          : await requestJson("?" + parameters, { signal: pendingFetch.signal })
       if (!alive || serial !== request) return
       if (owner && result.owner !== true) {
         owner = false
@@ -919,7 +930,37 @@ export function mountMemories(hub, { siteBase, runtimeConfig }) {
           notify(error.message, "error", () => act(memory, action))
       })
   }
-  function createEditor() {
+  let editorSerial = 0
+  async function openEditor(kind, memory) {
+    const serial = ++editorSerial,
+      epoch = authEpoch
+    if (!editor) {
+      notify("正在打开编辑器…")
+      try {
+        const modules = await Promise.all([
+          import("./formatting.mjs"),
+          import("./panel-window.mjs"),
+          import("./tag-input.mjs"),
+          import("./memory-image-upload.mjs"),
+        ])
+        if (!alive || !owner || epoch !== authEpoch || serial !== editorSerial) return
+        editor = createEditor(...modules)
+        progress.hidden = true
+      } catch {
+        if (alive && owner && epoch === authEpoch && serial === editorSerial)
+          notify("编辑器加载失败，请重试。", "error")
+        return
+      }
+    }
+    if (kind === "recoveries") editor.showRecoveries()
+    else editor.show(kind === "edit" ? memory : null)
+  }
+  function createEditor(
+    { formatSelection },
+    { createPanelWindow },
+    { createMemoryTagInput },
+    { createMemoryImageUploader, clipboardMemoryImages, moveMemoryImageAnchor },
+  ) {
     const editorListeners = []
     const on = (target, type, listener) => {
       target.addEventListener(type, listener)
@@ -1478,14 +1519,12 @@ export function mountMemories(hub, { siteBase, runtimeConfig }) {
     }
     if (!owner) return
     if (action.dataset.memoryAction === "recoveries") {
-      editor ||= createEditor()
-      editor.showRecoveries()
+      void openEditor("recoveries")
       return
     }
     const memory = records.get(action.dataset.memoryId)
     if (action.dataset.memoryAction === "new" || action.dataset.memoryAction === "edit") {
-      editor ||= createEditor()
-      editor.show(action.dataset.memoryAction === "edit" ? memory : null)
+      void openEditor(action.dataset.memoryAction, memory)
     } else if (["delete", "restore"].includes(action.dataset.memoryAction))
       act(memory, action.dataset.memoryAction)
   })

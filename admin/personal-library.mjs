@@ -131,10 +131,10 @@ export class PersonalLibrary {
     this.personalReady = false
     return (this.currentSnapshot = this.mergeSnapshot(publicSnapshot, []))
   }
-  ensureSnapshot() {
+  ensureSnapshot(onRows) {
     if (this.personalReady) return Promise.resolve(this.currentSnapshot)
     if (!this.snapshotPromise) {
-      const pending = this.loadSnapshot(true).finally(() => {
+      const pending = this.loadSnapshot(true, onRows).finally(() => {
         if (this.snapshotPromise === pending) this.snapshotPromise = null
       })
       this.snapshotPromise = pending
@@ -171,13 +171,46 @@ export class PersonalLibrary {
       jobs: this.jobs,
     }
   }
-  async loadSnapshot(preservePublicChanges = false) {
+  async loadSnapshot(preservePublicChanges = false, onRows) {
     const token = this.token
     this.assertReadToken(token)
     const openedPublic = this.currentSnapshot?.publicSnapshot
+    const partial = (scope, rows) => {
+      if (onRows && token === this.token)
+        onRows(
+          scope,
+          rows
+            .map((row) => row.title)
+            .filter(Boolean)
+            .sort((a, b) => a.localeCompare(b, "zh-CN"))
+            .slice(0, 8),
+        )
+    }
     const [publicSnapshot, privateList, recoveries, jobs] = await Promise.all([
-      this.git.snapshot(),
-      this.personalList("articles"),
+      this.git.snapshot().then((data) => {
+        if (onRows)
+          partial(
+            "articles",
+            data.catalog.articles.filter((a) => a.published),
+          )
+        return data
+      }),
+      this.personalList("articles").then((data) => {
+        if (onRows) {
+          const active = data.articles
+            .filter((row) => row.status === "ACTIVE")
+            .map((row) => row.article)
+          partial(
+            "private",
+            active.filter((a) => !a.draft && !a.draftOf),
+          )
+          partial(
+            "drafts",
+            active.filter((a) => a.draft || a.draftOf),
+          )
+        }
+        return data
+      }),
       this.personalList("drafts"),
       this.personalRequest("jobs"),
     ])
@@ -202,10 +235,10 @@ export class PersonalLibrary {
     this.personalReady = true
     return this.currentSnapshot
   }
-  async snapshot() {
+  async snapshot(onRows) {
     // Ordinary refreshes remain authoritative; only first-use initialization
     // shares its request or preserves a concurrently accepted settings save.
-    return this.loadSnapshot()
+    return this.loadSnapshot(false, onRows)
   }
   async read(article, snapshot) {
     const row = snapshot.privateArticles?.get(article.id)

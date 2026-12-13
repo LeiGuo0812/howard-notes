@@ -14,7 +14,8 @@ const captions = {
 // The first frame contains only window controls and public loading text. The
 // editor, catalogue, credentials and drafts continue to live in the workspace.
 export function createMaintenanceOpening({ onHide = () => {}, onRetry = () => {} } = {}) {
-  let host,
+  let placeholders,
+    host,
     heading,
     caption,
     status,
@@ -51,6 +52,7 @@ export function createMaintenanceOpening({ onHide = () => {}, onRetry = () => {}
   }
   function hide() {
     active = false
+    placeholders?.querySelector?.("ul")?.remove()
     visible = false
     outsideClose?.stop()
     windowState?.detach()
@@ -94,7 +96,7 @@ export function createMaintenanceOpening({ onHide = () => {}, onRetry = () => {}
     status = node("p", "maintenance-opening-status")
     status.setAttribute("role", "status")
     status.setAttribute("aria-live", "polite")
-    const placeholders = node("div", "maintenance-opening-placeholders")
+    placeholders = node("div", "maintenance-opening-placeholders")
     placeholders.setAttribute("aria-hidden", "true")
     for (let index = 0; index < 3; index++)
       placeholders.append(node("div", "maintenance-opening-placeholder"))
@@ -149,6 +151,7 @@ export function createMaintenanceOpening({ onHide = () => {}, onRetry = () => {}
       host.setAttribute("aria-busy", "true")
       status.textContent = `正在加载${caption.textContent}…`
     }
+    placeholders.querySelector?.("ul")?.remove()
     host.hidden = false
     if (host.parentNode !== document.body) document.body.append(host)
     windowState.sync(false)
@@ -190,7 +193,17 @@ export function createMaintenanceOpening({ onHide = () => {}, onRetry = () => {}
     show,
     hide,
     afterPaint,
+    showRows(rows) {
+      if (!active || disposed || !visible || !rows.length) return
+      const list = node("ul", "maintenance-pending-list")
+      list.setAttribute("aria-label", "已读取的文章，正在核对版本")
+      for (const title of rows) list.append(node("li", "", title))
+      placeholders.replaceChildren(list)
+      placeholders.removeAttribute("aria-hidden")
+      status.textContent = "正在核对文库版本和任务状态…"
+    },
     fail(error) {
+      placeholders?.querySelector?.("ul")?.remove()
       if (disposed) return
       create()
       failed = true
