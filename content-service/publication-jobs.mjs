@@ -440,18 +440,24 @@ export async function runPendingPublications(env, db, fetcher = fetch) {
     .bind(Date.now(), Date.now())
     .all()
   for (const row of rows.results) await runPublicationJob(env, db, row.id, fetcher)
-  await db
+  const expired = await db
     .prepare(
       "UPDATE publication_jobs SET token_cipher=NULL,status='awaiting_auth',error='请重新登录后继续此任务。' WHERE token_expires_at<=? AND token_cipher IS NOT NULL AND status NOT IN ('completed','conflict','cancelled')",
     )
     .bind(Date.now())
     .run()
-  await db
+  const cleared = await db
     .prepare(
       "DELETE FROM publication_jobs WHERE updated_at<? AND lease_until<=? AND status IN ('completed','cancelled','conflict','awaiting_auth')",
     )
     .bind(Date.now() - 30 * 86400000, Date.now())
     .run()
+  if (rows.results.length) return { status: "processed" }
+  const total = (key) =>
+    [rows, expired, cleared].every((r) => Number.isFinite(r?.meta?.[key]))
+      ? [rows, expired, cleared].reduce((sum, r) => sum + r.meta[key], 0)
+      : null
+  return { status: "idle", rowsRead: total("rows_read"), rowsWritten: total("rows_written") }
 }
 export async function publicationJobsResponse(
   request,

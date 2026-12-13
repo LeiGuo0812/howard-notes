@@ -740,6 +740,10 @@ test("Unicode, nested and dotted tag routes are served from the active public re
       assert.equal(page.status, 200, id + suffix)
       assert.match(await page.text(), new RegExp(id.replaceAll(".", "\\.")))
       assert.match(page.headers.get("ETag"), /^W\/"page-[a-f0-9]{64}"$/)
+      assert.equal(
+        page.headers.get("ETag"),
+        'W/"page-' + page.headers.get("X-Howard-Page-Hash") + '"',
+      )
       assert.equal(page.headers.get("X-Howard-Revision"), "1")
     }
   }

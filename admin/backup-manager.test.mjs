@@ -233,3 +233,25 @@ test("backup downloads preserve the binary response, refuse redirects and bypass
   assert.equal(actual.options.cache, "no-store")
   assert.equal(actual.options.credentials, "same-origin")
 })
+
+test("capacity treats index protection separately from D1 bytes and displays aggregate change", () => {
+  const report = backupMetrics(
+    {},
+    {
+      capacity: {
+        databaseBytes: 50000000,
+        indexBytes: 1400000,
+        indexLimit: 1900000,
+        indexWarning: true,
+      },
+      history: [
+        { day: "2026-12-01", databaseBytes: 44000000 },
+        { day: "2026-12-12", databaseBytes: 48000000 },
+      ],
+    },
+  )
+  assert.match(JSON.stringify(report), /D1 数据库/)
+  assert.match(JSON.stringify(report), /单条保护值的 74%/)
+  assert.match(JSON.stringify(report), /评估分片/)
+  assert.match(JSON.stringify(report), /2026-12-01/)
+})

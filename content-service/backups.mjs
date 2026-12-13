@@ -22,6 +22,7 @@ export const BACKUP_TABLES = Object.freeze([
 const PREFIX = "snapshots/"
 const PROGRESS = "control/progress.hnbackup"
 const STATUS = "control/status.json"
+const CAPACITY = "control/capacity.json"
 const TARGET_BYTES = 128 * 1024
 const FILE_CHUNK_BYTES = 256 * 1024
 const SAFE_ID = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[a-f0-9]{8}$/
@@ -234,6 +235,17 @@ export async function runScheduledBackup(env, options = {}) {
   backupKey(env.BACKUP_SECRET)
   const db = options.db || (env.DB.withSession ? env.DB.withSession("first-primary") : env.DB)
   const now = options.now ?? Date.now()
+  // Avoid a D1 lease write/delete for each idle scheduler tick. This is
+  // advisory only. All mutation paths still re-read status under the lease.
+  if (!options.force) {
+    const state = await readJson(env.BACKUP_BUCKET, STATUS)
+    if (
+      !state?.progress &&
+      !state?.error &&
+      state?.latest?.completedAt?.slice(0, 10) === new Date(now).toISOString().slice(0, 10)
+    )
+      return { status: "current", latest: state.latest }
+  }
   const lease = crypto.randomUUID()
   const acquired = await db
     .prepare(
@@ -756,6 +768,54 @@ async function exportBackupsResponse(request, env, route, extraHeaders) {
   return backupBundle(env, parameters.get("id"), extraHeaders)
 }
 
+export const INDEX_LIMIT = 1900000
+// Use D1 telemetry for the whole database. The index warning is a local
+// per-record budget, never a percentage of the account or platform quota.
+export async function currentCapacity(db) {
+  const result = await db
+    .prepare(
+      "SELECT json_extract(body,'$.bytes') AS bytes FROM public_payloads WHERE name='indexMeta' AND revision=(SELECT revision FROM content_state WHERE id=1)",
+    )
+    .all()
+  const bytes = result.results[0]?.bytes ?? null
+  return {
+    databaseBytes: result.meta?.size_after ?? null,
+    indexBytes: bytes,
+    indexLimit: INDEX_LIMIT,
+    indexWarning: bytes !== null && bytes >= INDEX_LIMIT * 0.7,
+  }
+}
+
+export async function recordCapacity(env, db, now = Date.now()) {
+  if (!env.BACKUP_BUCKET || !env.BACKUP_SECRET) return { status: "disabled" }
+  const day = new Date(now + 8 * 3600000).toISOString().slice(0, 10)
+  const prior = (await readJson(env.BACKUP_BUCKET, CAPACITY)) || []
+  if (prior.at(-1)?.day === day) return { status: "current" }
+  const [capacity, queue, status] = await Promise.all([
+    currentCapacity(db),
+    db
+      .prepare(
+        "SELECT MIN(created_at) AS oldest FROM publication_jobs WHERE status IN ('queued','running','retry','awaiting_sync','awaiting_auth')",
+      )
+      .first(),
+    readJson(env.BACKUP_BUCKET, STATUS),
+  ])
+  const health = backupHealth(status, now)
+  const entry = {
+    day,
+    ...capacity,
+    backupAgeMs: health.ageMs,
+    backupStale: health.stale,
+    oldestMs: queue?.oldest ? Math.max(0, now - queue.oldest) : 0,
+  }
+  await env.BACKUP_BUCKET.put(CAPACITY, JSON.stringify([...prior.slice(-29), entry]), {
+    httpMetadata: { contentType: "application/json" },
+  })
+  const attention = entry.indexWarning || entry.backupStale || entry.oldestMs > 900000
+  if (attention) console.warn(JSON.stringify({ event: "capacity-warning", ...entry }))
+  return { status: attention ? "warning" : "complete" }
+}
+
 /** Read-only metadata totals. Missing catalogue links are not proof of garbage. */
 export async function backupStorageReport(db, now = Date.now()) {
   const files = await db
@@ -871,8 +931,14 @@ export async function backupsResponse(
         extraHeaders,
       )
     }
-    if (request.method === "GET" && route === "backups/storage")
-      return json(await backupStorageReport(db), 200, extraHeaders)
+    if (request.method === "GET" && route === "backups/storage") {
+      const [report, capacity, history] = await Promise.all([
+        backupStorageReport(db),
+        currentCapacity(db).catch(() => null),
+        readJson(env.BACKUP_BUCKET, CAPACITY).catch(() => null),
+      ])
+      return json({ ...report, capacity, history: history || [] }, 200, extraHeaders)
+    }
     if (request.method === "GET" && route === "backups/download") {
       const id =
         new URL(request.url).searchParams.get("id") ||

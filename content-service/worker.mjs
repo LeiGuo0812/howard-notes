@@ -1,7 +1,7 @@
 import { sessionResponse } from "./session.mjs"
 import { memoriesResponse, cleanupMemories } from "./memories.mjs"
 import { personalNotesResponse, cleanupPersonalNotes } from "./personal-notes.mjs"
-import { backupsResponse, runScheduledBackup } from "./backups.mjs"
+import { backupsResponse, runScheduledBackup, recordCapacity, INDEX_LIMIT } from "./backups.mjs"
 import { publicationJobsResponse, runPendingPublications } from "./publication-jobs.mjs"
 import { applyPageSecurity } from "../scripts/lib/content-security.mjs"
 import { createOwnerVerificationCache } from "./owner-verification.mjs"
@@ -11,7 +11,7 @@ import { exportImageResponse } from "./export-images.mjs"
 
 const encoder = new TextEncoder()
 const ownerVerification = new WeakMap()
-const MAX_ROW_BYTES = 1_900_000
+const MAX_ROW_BYTES = INDEX_LIMIT
 const MAX_BODY_BYTES = 2_500_000
 const SYNC_TTL = 30 * 60 * 1000
 const SHA = /^[a-f0-9]{40}$/
@@ -922,6 +922,7 @@ export async function handle(request, env, ctx = {}, fetcher = fetch) {
                   "Content-Type": "text/html; charset=utf-8",
                   "Cache-Control": "no-cache",
                   ETag: "W/" + etag,
+                  "X-Howard-Page-Hash": key,
                   "X-Howard-Revision": String(current.revision),
                   "X-Howard-Commit": current.commit_sha,
                   "X-Content-Type-Options": "nosniff",
@@ -1006,6 +1007,8 @@ export async function runScheduledTasks(event, env, operations = {}) {
   ]
   if (!event?.cron || event.cron === "47 * * * *")
     tasks.push(["cleanup", () => (operations.cleanup || scheduledCleanup)(env)])
+  if (event?.cron === "47 * * * *" && env.BACKUP_BUCKET && env.BACKUP_SECRET)
+    tasks.push(["capacity", () => recordCapacity(env, dbSession(env))])
   const results = await Promise.allSettled(
     tasks.map(async ([task, run]) => {
       const started = Date.now()
@@ -1016,6 +1019,9 @@ export async function runScheduledTasks(event, env, operations = {}) {
             event: "scheduled-task",
             task,
             status: result?.status || "complete",
+            ...(task === "publication" && result?.status === "idle"
+              ? { rowsRead: result.rowsRead, rowsWritten: result.rowsWritten }
+              : {}),
             durationMs: Date.now() - started,
           }),
         )

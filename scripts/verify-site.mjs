@@ -211,6 +211,22 @@ for (const file of manifest.files.filter((file) => file.endsWith(".md"))) {
   const data = YAML.parse(text.match(/^---\n([\s\S]*?)\n---/)[1])
   if (data.type === "article") articleCount++
 }
+const listMarkup = await fs.readFile("public/notes/index.html", "utf8")
+const records = JSON.parse(
+  listMarkup.match(/<script[^>]+id="listing-records"[^>]*>(.*?)<\/script>/s)?.[1] || "{}",
+)
+if (
+  records.notes?.length !== articleCount ||
+  (listMarkup.match(/<li data-note-id=/g) ?? []).length !== Math.min(articleCount, 20)
+)
+  failures.push("Expected a compact article catalog and a single visible first page")
+const adminMarkup = await fs.readFile("public/admin/index.html", "utf8")
+for (const group of ["home", "appearance", "content", "maintenance"])
+  if (
+    !adminMarkup.includes('data-settings-group="' + group + '"') ||
+    !adminMarkup.includes('data-settings-pane="' + group + '"')
+  )
+    failures.push("Missing settings group: " + group)
 const rss = await fs.readFile("public/index.xml", "utf8")
 if ((rss.match(/<item>/g) ?? []).length !== articleCount)
   failures.push("RSS article count is incorrect")

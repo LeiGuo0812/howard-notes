@@ -38,6 +38,29 @@ export function backupMetrics(value, storage) {
     if (health.durationMs != null)
       rows.push(["最近完成耗时", `${Math.max(1, Math.ceil(health.durationMs / 1000))} 秒`])
   }
+  const capacity = storage?.capacity
+  if (capacity?.databaseBytes != null) {
+    rows.push(["D1 数据库", size(capacity.databaseBytes)])
+    const history = (storage.history || []).filter((sample) =>
+      Number.isFinite(sample.databaseBytes),
+    )
+    if (history.length > 1) {
+      const first = history[0],
+        delta = capacity.databaseBytes - first.databaseBytes
+      rows.push([first.day + " 至今", (delta >= 0 ? "+" : "−") + size(Math.abs(delta))])
+    }
+  }
+  if (capacity?.indexBytes != null && capacity.indexLimit > 0) {
+    const pct = Math.round((100 * capacity.indexBytes) / capacity.indexLimit)
+    rows.push([
+      "全文索引",
+      size(capacity.indexBytes) +
+        " · 单条保护值的 " +
+        pct +
+        "%" +
+        (capacity.indexWarning ? "，请评估分片" : ""),
+    ])
+  }
   if (storage?.files) {
     rows.push([
       "私密原附件",

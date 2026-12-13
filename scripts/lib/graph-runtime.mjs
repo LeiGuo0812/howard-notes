@@ -167,6 +167,22 @@ export function mountDeferredGraph(initialize) {
   recordVisit()
 }
 
+// Computed color-mix values can serialize as color(srgb …), which Pixi's
+// parser rejects. Resolve only modern formats, once per palette at graph open.
+export function graphColor(value, fallback) {
+  if (!value) return fallback
+  if (/^(?:#|rgba?\()/i.test(value)) return value
+  const pixel = document.createElement("canvas")
+  pixel.width = pixel.height = 1
+  const ctx = pixel.getContext("2d", { willReadFrequently: true })
+  if (!ctx) return fallback
+  ctx.fillStyle = fallback
+  ctx.fillStyle = value
+  ctx.fillRect(0, 0, 1, 1)
+  const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
+  return "rgba(" + r + "," + g + "," + b + "," + a / 255 + ")"
+}
+
 function replaceRequired(source, before, after, purpose) {
   if (!source.includes(before) || source.indexOf(before) !== source.lastIndexOf(before))
     throw new Error(`The installed Graph runtime changed; review ${purpose} before building.`)
@@ -194,6 +210,12 @@ export function deferGraphRuntime(source) {
     "async function D(_,w,A){var g=cu(w)",
     "async function D(_,w,A){var __howardGeneration=__howardGlobalGeneration;var g=cu(w)",
     "asynchronous graph lifecycle",
+  )
+  result = replaceRequired(
+    result,
+    "return A.remove(),g||w}",
+    `return A.remove(),(${graphColor.toString()})(g,w)}`,
+    "computed theme colors",
   )
   const stale = "!_.isConnected||(A!==void 0?A!==t:__howardGeneration!==__howardGlobalGeneration)"
   result = replaceRequired(

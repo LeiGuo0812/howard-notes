@@ -404,7 +404,9 @@ function startExport(context, format, includeSource, quality = "high") {
       if (
         !head.ok ||
         !/^\d+$/.test(current || "") ||
-        head.headers.get("ETag")?.replace(/^W\//, "") !== '"page-' + context.pageHash + '"'
+        (head.headers.has("X-Howard-Page-Hash")
+          ? head.headers.get("X-Howard-Page-Hash") !== context.pageHash
+          : head.headers.get("ETag")?.replace(/^W\//, "") !== '"page-' + context.pageHash + '"')
       )
         throw new Error("阅读页已有更新，请刷新后导出")
       context.revision = current

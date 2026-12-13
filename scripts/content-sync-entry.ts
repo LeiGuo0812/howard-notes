@@ -110,6 +110,10 @@ if (seedFile) {
     settings,
     blogData: projection.blogData,
     contentIndex: projection.contentIndex,
+    indexMeta: {
+      sha256: hash(JSON.stringify(projection.contentIndex)),
+      bytes: Buffer.byteLength(JSON.stringify(projection.contentIndex)),
+    },
     shell,
   }))
     sql.push(

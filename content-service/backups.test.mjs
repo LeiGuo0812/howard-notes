@@ -10,6 +10,7 @@ import {
   backupsResponse,
   backupHealth,
   backupStorageReport,
+  recordCapacity,
   runScheduledBackup,
   retainBackups,
   garbageCollectBackupObjects,
@@ -1070,4 +1071,35 @@ test("manual baseline is validated and propagated through the owner endpoint", a
       assert.equal(value.latest.id, done.latest.id)
     }
   }
+})
+
+test("daily capacity trends keep 30 aggregate points without credentials or body reads", async () => {
+  const f = fixture()
+  const db = {
+    prepare(sql) {
+      assert(!/SELECT (?:body|\*) FROM/.test(sql))
+      return {
+        all: async () => ({ results: [{ bytes: 690000 }], meta: { size_after: 44000000 } }),
+        first: async () => ({ oldest: null }),
+      }
+    },
+  }
+  for (let i = 0; i < 31; i++) {
+    const current = now + i * 86400000
+    await f.env.BACKUP_BUCKET.put(
+      "control/status.json",
+      JSON.stringify({ latest: { completedAt: new Date(current).toISOString() } }),
+    )
+    assert.equal((await recordCapacity(f.env, db, current)).status, "complete")
+    assert.equal((await recordCapacity(f.env, db, current + 1000)).status, "current")
+  }
+  const history = JSON.parse(await (await f.env.BACKUP_BUCKET.get("control/capacity.json")).text())
+  assert.equal(history.length, 30)
+  assert.equal(history[0].indexWarning, false)
+  assert.equal(history[0].databaseBytes, 44000000)
+  const current = await runScheduledBackup(f.env, {
+    db: { prepare: () => assert.fail("idle scheduler wrote lease") },
+    now: now + 30 * 86400000,
+  })
+  assert.equal(current.status, "current")
 })
