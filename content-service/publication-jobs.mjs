@@ -1,4 +1,4 @@
-import { GitHubLibrary, gitBlobSha } from "../admin/github.mjs"
+import { GitHubLibrary, gitBlobSha, publicationTopicChange } from "../admin/github.mjs"
 import { CATALOG_PATH, equal, validateCatalog } from "../scripts/lib/catalog.mjs"
 import { getPersonalArticle, finalizePersonalNotePublication } from "./personal-notes.mjs"
 import { publishPrivateAttachments, publicAttachmentMapping } from "./public-attachments.mjs"
@@ -245,6 +245,14 @@ async function writeGit(env, db, row, client, leaseId) {
           409,
         )
     }
+    // Validate before any attachment upload. Only publish-private reaches
+    // this branch, with the exact saved version selected by the owner.
+    let topicChange
+    try {
+      topicChange = publicationTopicChange(latest.settings, note.article.category)
+    } catch (error) {
+      throw new JobError(error.message, 409)
+    }
     const prepared = await publishPrivateAttachments(
       env,
       db,
@@ -288,11 +296,15 @@ async function writeGit(env, db, row, client, leaseId) {
         sourceChange(`library/${article.file}`, note.raw),
       ]
     }
+    // A single tree/ref update makes the public source, catalog and new
+    // topic visible together. Replaying an accepted update adds nothing.
+    if (topicChange) changes.push(topicChange)
     checkpoint = {
       commit: latest.commit,
       articleId: publicId,
       sourceSha: targetSha,
       article,
+      verifyTopic: true,
       privateId: note.article.id,
     }
   }
@@ -323,6 +335,32 @@ async function synchronized(db, checkpoint, client) {
       if (source) throw new JobError("该文章之后又被公开，私密副本仍保留，请核对当前可见性。", 409)
     } else if (source?.source_sha !== checkpoint.sourceSha) {
       throw new JobError("公开原文已更新为其他版本，私密原文仍保留，请核对后再发布。", 409)
+    }
+    // An unchanged Markdown blob can belong to a later category. Check both
+    // canonical payloads of this revision before retiring the private copy.
+    // Jobs checkpointed before automatic topics retain their old contract.
+    if (checkpoint.verifyTopic) {
+      const match = await db
+        .prepare(
+          `SELECT 1 AS present
+         FROM public_payloads c, json_each(c.body, '$.articles') a
+         WHERE c.revision=? AND c.name='catalog'
+           AND json_extract(a.value,'$.id')=? AND json_extract(a.value,'$.published')=1
+           AND json_extract(a.value,'$.category')=?
+           AND EXISTS (SELECT 1 FROM public_payloads s, json_each(s.body, '$.topics') t
+             WHERE s.revision=c.revision AND s.name='settings'
+               AND json_extract(t.value,'$.category')=?)
+         LIMIT 1`,
+        )
+        .bind(
+          current.revision,
+          checkpoint.articleId,
+          checkpoint.article.category,
+          checkpoint.article.category,
+        )
+        .first()
+      if (!match)
+        throw new JobError("线上文章的专题与本次发布不一致，私密原文已保留，请核对后再发布。", 409)
     }
   }
   return true

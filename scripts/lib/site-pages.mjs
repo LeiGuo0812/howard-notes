@@ -108,7 +108,7 @@ export function generateSitePages(
   validateSite(settings)
   const output = new Map()
   const published = catalog.articles.filter((article) => article.published)
-  const topics = topicList(settings, catalog.articles)
+  const topics = topicList(settings, published)
   const tags = tagList(published)
   const row = (article) => ({
     id: article.id,

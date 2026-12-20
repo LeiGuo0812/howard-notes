@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import { createHash } from "node:crypto"
 import { prepareProjection, gitBlobSha } from "./projection.mjs"
+import { defaultTopic } from "../scripts/lib/site-settings.mjs"
 import { renderLibrary } from "../scripts/lib/library.mjs"
 import { THUMBNAIL_VERSION, renderedArticleThumbnails } from "../scripts/lib/article-thumbnail.mjs"
 
@@ -117,6 +118,24 @@ test("live projection preserves original Git bytes and Quartz callouts, GFM, cod
   assert.equal(projected.contentIndex["notes/a"].title, "a")
   assert.equal(projected.contentIndex["private/index"], undefined)
   assert.equal(projected.blogData.total, 2)
+})
+
+test("publishing a new topic refreshes the listing and navigation without leaking draft topics", async () => {
+  const old = article("a", { category: settings.topics[0].category })
+  const draft = article("hidden", { category: "TOP_SECRET_CATEGORY", published: false })
+  const notes = { "notes/a.md": "# 已有正文", "notes/hidden.md": "TOP_SECRET_BODY" }
+  const previous = await prepareProjection(input([old, draft], notes))
+  const topic = defaultTopic("新增公开专题")
+  const updated = { ...settings, topics: [...settings.topics, topic] }
+  const articles = [{ ...old, category: topic.category }, draft]
+  const delta = await prepareProjection(input(articles, notes, { settings: updated, previous }))
+  const full = await prepareProjection(input(articles, notes, { settings: updated }))
+  assert.deepEqual(delta.blogData, full.blogData)
+  assert.deepEqual(delta.contentIndex, full.contentIndex)
+  assert.equal(delta.blogData.topics.at(-1).count, 1)
+  assert.equal(delta.blogData.topics.at(-1).preview[0].category, topic.title)
+  assert.equal(delta.blogData.topics.at(-1).id, topic.id)
+  assert.doesNotMatch(JSON.stringify(delta), /TOP_SECRET/)
 })
 
 test("only published articles and resolved public embeds enter every projection surface", async () => {

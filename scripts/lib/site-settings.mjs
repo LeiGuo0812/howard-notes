@@ -113,11 +113,13 @@ export function categoryId(category) {
   }
   return `topic-${(a >>> 0).toString(16)}${(b >>> 0).toString(16)}`
 }
+export function defaultTopic(category) {
+  return { id: categoryId(category), title: category, category, visible: true }
+}
 export function topicList(settings, articles) {
   const topics = settings.topics.map((topic) => ({ ...topic }))
   for (const category of new Set(articles.map((article) => article.category))) {
-    if (!topics.some((topic) => topic.category === category))
-      topics.push({ id: categoryId(category), title: category, category, visible: true })
+    if (!topics.some((topic) => topic.category === category)) topics.push(defaultTopic(category))
   }
   if (!unique(topics, "id")) throw new Error("专题网址重复，请调整专题标识。")
   return topics.map((topic) => ({

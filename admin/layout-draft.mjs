@@ -1,4 +1,4 @@
-import { categoryId, topicList, validateSite } from "../scripts/lib/site-settings.mjs"
+import { defaultTopic, topicList, validateSite } from "../scripts/lib/site-settings.mjs"
 const KEY = "howard-notes:layout-draft:v1"
 export function readLayoutDraft(storage) {
   try {
@@ -13,7 +13,7 @@ export function readLayoutDraft(storage) {
     return null
   }
 }
-export function writeLayoutDraft(storage, openedSha, settings, editorTopicIds = []) {
+export function writeLayoutDraft(storage, openedSha, settings, editorTopicIds = [], baseSettings) {
   storage.setItem(
     KEY,
     JSON.stringify({
@@ -21,6 +21,7 @@ export function writeLayoutDraft(storage, openedSha, settings, editorTopicIds = 
       openedSha,
       settings,
       editorTopicIds,
+      baseSettings,
       savedAt: new Date().toISOString(),
     }),
   )
@@ -59,21 +60,80 @@ export function resolveTopic(topics, raw) {
   const match = findTopic(topics, title)
   if (match) return { topic: match, created: false }
   if (topics.length >= 80) throw new Error("最多可设置 80 个专题。")
-  const id = categoryId(title)
-  if (topics.some((item) => item.id === id)) throw new Error("专题标识重复，请换一个名称。")
-  return { topic: { id, title, category: title, visible: true }, created: true }
+  const topic = defaultTopic(title)
+  if (topics.some((item) => item.id === topic.id)) throw new Error("专题标识重复，请换一个名称。")
+  return { topic, created: true }
 }
 
-// Only explicit additions from the article editor need a disclosure before
-// their names are first included in a public layout. Keep provenance local.
-export function unpublishedTopicNames(topics, editorTopicIds, snapshot) {
+// Pending names belong to the local editor. Manual layout publication and
+// preview must exclude these rows, even after a rename or visibility toggle.
+export function pendingTopicIds(topics, editorTopicIds, snapshot) {
   const known = new Set([
     ...snapshot.settings.topics.map((topic) => topic.category),
     ...snapshot.catalog.articles.filter((a) => a.published).map((a) => a.category),
   ])
-  return topics
-    .filter((topic) => editorTopicIds.has(topic.id) && !known.has(topic.category))
-    .map((topic) =>
-      topic.title === topic.category ? topic.title : topic.title + "（" + topic.category + "）",
+  return new Set(
+    topics
+      .filter((topic) => editorTopicIds.has(topic.id) && !known.has(topic.category))
+      .map((topic) => topic.id),
+  )
+}
+
+export function publicLayout(working, pending) {
+  return { ...working, topics: working.topics.filter((topic) => !pending.has(topic.id)) }
+}
+
+// An article publication may append default topics while the editor is closed.
+// Advance the conflict baseline only when every other public field and every
+// previous topic (including its position) is still exactly the one we opened.
+export function rebaseTopicDraft(draft, snapshot) {
+  if (draft.openedSha === snapshot.siteSha) return draft
+  const base = draft.baseSettings
+  const next = snapshot.settings
+  if (!Array.isArray(base?.topics) || next.topics.length <= base.topics.length) return draft
+  const additions = next.topics.slice(base.topics.length)
+  const previous = { ...next, topics: next.topics.slice(0, base.topics.length) }
+  if (
+    JSON.stringify(previous) !== JSON.stringify(base) ||
+    additions.some(
+      (topic) => JSON.stringify(topic) !== JSON.stringify(defaultTopic(topic.category)),
     )
+  )
+    return draft
+
+  const topics = [...draft.settings.topics]
+  const pending = new Set(draft.editorTopicIds)
+  const added = new Set(additions.map((topic) => topic.id))
+  for (const topic of additions) {
+    const local = topics.find((item) => item.category === topic.category)
+    if (local && local.id !== topic.id) return draft
+    if (!local && topics.some((item) => item.id === topic.id || item.title === topic.title))
+      return draft
+    if (!local) topics.push(topic)
+  }
+  if (topics.length > 80) return draft
+  // An untouched editor-only tail follows publication order when several
+  // queued articles finish out of order. Preserve explicit reorders/renames.
+  const tail = topics.slice(base.topics.length)
+  if (
+    JSON.stringify(topics.slice(0, base.topics.length)) === JSON.stringify(base.topics) &&
+    tail.every((item) => pending.has(item.id) || added.has(item.id)) &&
+    JSON.stringify(tail.filter((item) => pending.has(item.id)).map((item) => item.id)) ===
+      JSON.stringify([...pending])
+  ) {
+    const byId = new Map(tail.map((topic) => [topic.id, topic]))
+    topics.splice(
+      base.topics.length,
+      tail.length,
+      ...additions.map((item) => byId.get(item.id)),
+      ...tail.filter((item) => !added.has(item.id)),
+    )
+  }
+  return {
+    ...draft,
+    openedSha: snapshot.siteSha,
+    baseSettings: next,
+    settings: { ...draft.settings, topics },
+    editorTopicIds: [...pendingTopicIds(topics, pending, snapshot)],
+  }
 }

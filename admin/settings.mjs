@@ -22,7 +22,9 @@ import {
   writeLayoutDraft,
   clearLayoutDraft,
   resolveTopic,
-  unpublishedTopicNames,
+  pendingTopicIds,
+  publicLayout,
+  rebaseTopicDraft,
 } from "./layout-draft.mjs"
 import { publicLibrarySnapshot } from "./public-library.mjs"
 const node = (tag, text, cls) => {
@@ -59,15 +61,21 @@ export function createSettings({
   const dragCleanups = new Set()
   let disposed = false
   let editorTopicIds = new Set()
+  let persisted = false
   let working,
     baseline = "",
     openedSha,
+    baseSettings,
     storage
   try {
     storage = localStorage
   } catch {}
   const dirty = () => !!working && JSON.stringify(working) !== baseline
-  const preview = createSitePreview(() => working, getSnapshot, { root, siteBase })
+  const preview = createSitePreview(
+    () => working && publicLayout(working, editorTopicIds),
+    getSnapshot,
+    { root, siteBase },
+  )
   const paletteSelect = $("site-form").querySelector('[data-setting="design.palette"]')
   paletteSelect.replaceChildren(
     ...[{ id: "current", name: "原有配色" }, ...SITE_PALETTES].map((palette) => {
@@ -95,11 +103,13 @@ export function createSettings({
     select.replaceChildren(...groups.values())
   }
   const persist = (currentSha = getSnapshot().siteSha) => {
+    persisted = false
     try {
       validateSite(working)
       if (!storage) throw new Error("unavailable")
-      if (dirty()) writeLayoutDraft(storage, openedSha, working, [...editorTopicIds])
+      if (dirty()) writeLayoutDraft(storage, openedSha, working, [...editorTopicIds], baseSettings)
       else clearLayoutDraft(storage)
+      persisted = true
       $("settings-state").textContent = dirty()
         ? openedSha !== currentSha
           ? "草稿版本已过期"
@@ -112,7 +122,7 @@ export function createSettings({
     }
   }
   const changed = (currentSha) => {
-    const persisted = persist(currentSha)
+    const saved = persist(currentSha)
     $("image-host-state").textContent = ""
     if (!$("authorize-images").hidden) {
       const link = new URL($("authorize-images").href)
@@ -120,7 +130,7 @@ export function createSettings({
       $("authorize-images").href = link.href
     }
     preview.update()
-    return persisted
+    return saved
   }
   function bindFields() {
     for (const input of $("site-form").querySelectorAll("[data-setting]")) {
@@ -274,15 +284,15 @@ export function createSettings({
         }
         row.append(count)
       }
-      if (kind === "topic")
-        row.append(
-          node(
-            "small",
-            String(
-              getSnapshot().catalog.articles.filter((a) => a.category === item.category).length,
-            ),
-          ),
-        )
+      if (kind === "topic") {
+        const pending = editorTopicIds.has(item.id)
+        const count = getSnapshot().catalog.articles.filter(
+          (a) => a.published && a.category === item.category,
+        ).length
+        const status = node("small", pending ? "待公开" : String(count))
+        if (pending) status.title = "仅在文章公开时发布，发布页面时跳过"
+        row.append(status)
+      }
       for (const [symbol, delta, label] of [
         ["↑", -1, "上移"],
         ["↓", 1, "下移"],
@@ -329,6 +339,15 @@ export function createSettings({
     ordered("collection-settings", working.collections, "collection")
     ordered("navigation-settings", working.navigation, "navigation")
   }
+  function currentLayout(snapshot) {
+    const layout = normalizeSite(snapshot.settings)
+    layout.imageHost = { ...imageHostSettings(layout) }
+    layout.topics = topicList(
+      layout,
+      snapshot.catalog.articles.filter((a) => a.published),
+    ).map(({ count, ...topic }) => topic)
+    return layout
+  }
   function load(snapshot, restoreDraft = true, additions = []) {
     snapshot = publicLibrarySnapshot(snapshot)
     const themeTarget =
@@ -338,20 +357,21 @@ export function createSettings({
       root.documentElement
     if (themeTarget) applyDesignVariables(themeTarget, snapshot.settings)
     openedSha = snapshot.siteSha
-    working = normalizeSite(snapshot.settings)
-    working.imageHost = { ...imageHostSettings(working) }
-    working.topics = topicList(working, snapshot.catalog.articles).map(
-      ({ count, ...topic }) => topic,
-    )
+    baseSettings = snapshot.settings
+    working = currentLayout(snapshot)
     baseline = JSON.stringify(working)
-    const draft = restoreDraft && storage && readLayoutDraft(storage)
-    editorTopicIds = new Set(draft?.editorTopicIds)
+    const saved = restoreDraft && storage && readLayoutDraft(storage)
+    const draft = saved && rebaseTopicDraft(saved, snapshot)
+    editorTopicIds = new Set()
     if (draft) {
       working = normalizeSite(draft.settings)
       working.imageHost = { ...imageHostSettings(working) }
       openedSha = draft.openedSha
-      if (openedSha !== snapshot.siteSha)
-        message("已恢复旧版本草稿；远端设置有更新，请先导出草稿再重新载入。", true)
+      editorTopicIds = pendingTopicIds(working.topics, new Set(draft.editorTopicIds), snapshot)
+      if (openedSha !== snapshot.siteSha) {
+        baseSettings = draft.baseSettings
+        message("已恢复旧版本草稿，远端设置有更新，请先导出草稿再重新载入。", true)
+      }
     }
     for (const topic of additions) {
       if (!working.topics.some((item) => item.category === topic.category)) {
@@ -363,6 +383,42 @@ export function createSettings({
     renderRows()
     changed(snapshot.siteSha)
     preview.load()
+  }
+  function reconcileTopics(snapshot = getSnapshot()) {
+    snapshot = publicLibrarySnapshot(snapshot)
+    if (!working || openedSha === snapshot.siteSha) return
+    if (!dirty()) return load(snapshot, false)
+    const draft = rebaseTopicDraft(
+      { openedSha, baseSettings, settings: working, editorTopicIds: [...editorTopicIds] },
+      snapshot,
+    )
+    if (draft.openedSha !== snapshot.siteSha) {
+      $("settings-state").textContent = "草稿版本已过期"
+      return
+    }
+    openedSha = draft.openedSha
+    baseSettings = snapshot.settings
+    baseline = JSON.stringify(currentLayout(snapshot))
+    working.topics = draft.settings.topics
+    editorTopicIds = new Set(draft.editorTopicIds)
+    ordered("topic-settings", working.topics, "topic")
+    changed(snapshot.siteSha)
+  }
+  // A category created from the settings pane may first be used for a draft.
+  // Keep it local as well until a public article actually uses it.
+  function reserveTopic(category) {
+    const snapshot = getSnapshot()
+    const topic = working.topics.find((item) => item.category === category)
+    if (
+      !topic ||
+      editorTopicIds.has(topic.id) ||
+      snapshot.settings.topics.some((item) => item.category === category) ||
+      snapshot.catalog.articles.some((item) => item.published && item.category === category)
+    )
+      return
+    editorTopicIds.add(topic.id)
+    ordered("topic-settings", working.topics, "topic")
+    changed()
   }
   let requestedAuthorization = false
   function loadAuthorization() {
@@ -484,10 +540,9 @@ export function createSettings({
     })
   function addTopic(raw, fromEditor = false) {
     const snapshot = getSnapshot()
-    if (openedSha !== snapshot.siteSha) {
-      if (dirty()) throw new Error("页面设置已有更新，请先保留布局草稿并重新载入设置。")
-      load(snapshot, false)
-    }
+    reconcileTopics(snapshot)
+    if (openedSha !== snapshot.siteSha)
+      throw new Error("页面设置已有更新，请先保留布局草稿并重新载入设置。")
     const { topic, created } = resolveTopic(working.topics, raw)
     if (!created) return { topic, created }
     working.topics.push(topic)
@@ -543,27 +598,30 @@ export function createSettings({
     })
   $("site-form").onsubmit = (event) => {
     event.preventDefault()
+    reconcileTopics()
     try {
       validateSite(working)
     } catch (error) {
       message(error.message, true)
       return
     }
-    const names = unpublishedTopicNames(working.topics, editorTopicIds, getSnapshot())
-    if (
-      names.length &&
-      !confirm("发布页面会公开以下专题名称，即使文章仍为私密。确认发布？\n" + names.join("、"))
-    )
+    if (openedSha !== getSnapshot().siteSha) {
+      message("远端设置有更新，请先导出草稿再重新载入。", true)
       return
+    }
+    const submitted = structuredClone(publicLayout(working, editorTopicIds))
+    if (editorTopicIds.size && JSON.stringify(submitted) === baseline) {
+      message("待公开专题会随文章发布，其他页面设置没有变化。")
+      return
+    }
     action(
       async () => {
         message("正在发布页面…")
-        const submitted = structuredClone(working)
         const result = await getSnapshot().client.saveSettings({ openedSha, settings: submitted })
         const latest = result.snapshot || (await refresh())
-        // The editor can append topics while the layout write is in flight.
-        // Rebase only those additions, never publish them with the earlier save.
-        const additions = working.topics.slice(submitted.topics.length)
+        // Retain pending topics anywhere in the order, including those
+        // appended from the editor while the layout write was in flight.
+        const additions = working.topics.filter((item) => editorTopicIds.has(item.id))
         load(latest, false, additions)
         const sync = await onSaved(latest, result)
         message(
@@ -602,12 +660,20 @@ export function createSettings({
   }
   return {
     load,
-    dirty,
+    // Pending categories are already stored. They require no layout action
+    // and must not trap the owner in an unload warning after every save.
+    dirty: () =>
+      dirty() && (!persisted || JSON.stringify(publicLayout(working, editorTopicIds)) !== baseline),
+    reconcileTopics,
+    reserveTopic,
     addEditorTopic: (raw) => addTopic(raw, true),
     topicDraft: () => (dirty() ? { openedSha, settings: working } : null),
     setVisible(value) {
       active = !!value
-      if (active) measure()
+      if (active) {
+        reconcileTopics()
+        measure()
+      }
       if (!active) showingPreview = false
       display()
     },

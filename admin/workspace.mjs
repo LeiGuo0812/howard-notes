@@ -233,6 +233,8 @@ export function createWorkspace(root, options = {}) {
             if (client !== connection || disposed || connectionEpoch !== epoch || !connection.token)
               return
             snapshot = loaded
+            settings.reconcileTopics(snapshot)
+            renderCategories(category.value)
             completedJobs.add(job.id)
             const published = snapshot.publicSnapshot.catalog.articles.find(
               (article) => article.id === job.checkpoint.articleId,
@@ -567,10 +569,11 @@ export function createWorkspace(root, options = {}) {
       // the owner's merged library into the public layout or its preview.
       const existing = name && findTopic(editorTopics(snapshot, settings.topicDraft()), name)
       const result = existing ? { topic: existing, created: false } : settings.addEditorTopic(name)
+      settings.reserveTopic(result.topic.category)
       renderCategories(result.topic.category)
       showTopicEntry(false)
       if (!result.created) topicMessage("已选中已有专题。")
-      else if (result.persisted) topicMessage("已添加到页面设置草稿。")
+      else if (result.persisted) topicMessage("专题已暂存，仅在文章公开时发布。")
       else topicMessage("专题已选中，页面设置未能暂存，请在离开前检查设置。", true)
       updateState()
       persistRecovery()
@@ -586,6 +589,7 @@ export function createWorkspace(root, options = {}) {
       return
     }
     selectedCategory = category.value
+    settings.reserveTopic(selectedCategory)
     showTopicEntry(false, false)
     updateState()
   })
@@ -928,6 +932,7 @@ export function createWorkspace(root, options = {}) {
   async function loadArticle(id, restore = true, committed, continuation) {
     if (!committed) message("正在载入…")
     snapshot = committed || (await client.snapshot())
+    settings.reconcileTopics(snapshot)
     const draft = snapshot.catalog.articles.find((item) => item.draftOf === id)
     const article = draft || snapshot.catalog.articles.find((item) => item.id === id)
     let recovery =
@@ -1162,8 +1167,9 @@ export function createWorkspace(root, options = {}) {
         if (disposed || client !== connection || connectionEpoch !== epoch || !connection.token)
           throw new Error("登录状态已变化，已取消文库载入。")
         snapshot = loaded
+        settings.reconcileTopics(snapshot)
         // Completing owner metadata must never reset the working layout or its
-        // original SHA. Hidden article lists need no eager DOM rebuild.
+        // original SHA for unrelated changes. Hidden lists need no eager rebuild.
         if (!$("workspace").hidden) renderList()
         if (current) renderCategories($("category").value)
         trackReadyLibrary()
@@ -1587,6 +1593,7 @@ export function createWorkspace(root, options = {}) {
           ? date()
           : current.modified || current.created || current.date,
     }
+    settings.reserveTopic(edited.category)
     if (draft && privateArticle) edited.privateOnSave = true
     else delete edited.privateOnSave
     const submitted = {

@@ -7,7 +7,7 @@ import {
   safeRelative,
   equal,
 } from "../scripts/lib/catalog.mjs"
-import { SITE_PATH, validateSite } from "../scripts/lib/site-settings.mjs"
+import { SITE_PATH, defaultTopic, validateSite } from "../scripts/lib/site-settings.mjs"
 import {
   TRASH_PREFIX,
   TRASH_RETENTION_MS,
@@ -58,6 +58,25 @@ export async function committedSnapshot(latest, changes) {
     }
   }
   return { ...latest, entries, texts, catalog, settings, siteSha }
+}
+
+// Only the article's public category may extend the latest Git layout. Never
+// read a browser layout draft or a merged personal catalog to build this write.
+export function publicationTopicChange(settings, category) {
+  if (settings.topics.some((topic) => topic.category === category)) return null
+  if (settings.topics.length >= 80) throw new Error("公开专题已达 80 个，请先整理专题。")
+  if (!category?.trim() || category.length > 60)
+    throw new Error("公开专题名称应为 1 到 60 个字符。")
+  const topic = defaultTopic(category)
+  if (settings.topics.some((item) => item.id === topic.id || item.title.trim() === category.trim()))
+    throw new Error("专题名称或网址与已有专题冲突，请重新选择专题。")
+  const next = validateSite({ ...settings, topics: [...settings.topics, topic] })
+  return {
+    path: SITE_PATH,
+    mode: "100644",
+    type: "blob",
+    content: JSON.stringify(next, null, 2) + "\n",
+  }
 }
 
 export class GitHubLibrary {
@@ -282,6 +301,10 @@ export class GitHubLibrary {
       },
       { path: `library/${edited.file}`, mode: "100644", type: "blob", content: text },
     ]
+    if (edited.published) {
+      const topic = publicationTopicChange(latest.settings, edited.category)
+      if (topic) changes.push(topic)
+    }
     await this.appendImages(changes, images)
     return this.commit(
       latest,
@@ -336,6 +359,8 @@ export class GitHubLibrary {
       { path: `library/${original.file}`, mode: "100644", type: "blob", content: text },
       { path: `library/${opened.file}`, mode: "100644", type: "blob", sha: null },
     ]
+    const topic = publicationTopicChange(latest.settings, published.category)
+    if (topic) changes.push(topic)
     await this.appendImages(changes, images)
     const result = await this.commit(latest, changes, `Publish changes: ${published.title}`)
     return { ...result, articleId: published.id }

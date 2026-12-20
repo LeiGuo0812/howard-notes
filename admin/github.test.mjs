@@ -12,7 +12,9 @@ import {
   clearLayoutDraft,
   editorTopics,
   resolveTopic,
-  unpublishedTopicNames,
+  pendingTopicIds,
+  publicLayout,
+  rebaseTopicDraft,
 } from "./layout-draft.mjs"
 import { topicList } from "../scripts/lib/site-settings.mjs"
 import { TRASH_RETENTION_MS, trashPaths, trashRecordContent } from "./trash.mjs"
@@ -101,7 +103,7 @@ test("creating a topic inline uses the same URL as publishing the article first"
   )
 })
 
-test("layout publication warns for new editor topics even if renamed or hidden, but excludes public ones", () => {
+test("layout publication excludes pending topics even after renaming or hiding them", () => {
   const topics = ["来自设置", "已公开文章", "私密文章", "尚未使用", "手动设置"].map(
     (name) => resolveTopic([], name).topic,
   )
@@ -117,7 +119,84 @@ test("layout publication warns for new editor topics even if renamed or hidden, 
       ],
     },
   }
-  assert.deepEqual(unpublishedTopicNames(topics, ids, snapshot), ["改名后（私密文章）", "尚未使用"])
+  const pending = pendingTopicIds(topics, ids, snapshot)
+  assert.deepEqual([...pending], [topics[2].id, topics[3].id])
+  const visible = publicLayout({ topics, accent: "blue" }, pending)
+  assert.deepEqual(visible, { topics: [topics[0], topics[1], topics[4]], accent: "blue" })
+  assert.doesNotMatch(JSON.stringify(visible), /私密文章|尚未使用|改名后/)
+  assert.equal(topics.length, 5)
+})
+
+test("restoring a layout after publication advances only past appended default topics", () => {
+  const [one, two, local, other] = ["先输入", "先公开", "留在草稿", "别端新增"].map(
+    (title) => resolveTopic([], title).topic,
+  )
+  const before = {
+    openedSha: "old",
+    baseSettings: settings,
+    editorTopicIds: [one.id, two.id, local.id],
+    settings: {
+      ...settings,
+      home: { ...settings.home, title: "不公开的页面标题" },
+      topics: [...settings.topics, one, two, local],
+    },
+  }
+  const storage = {
+    setItem(key, value) {
+      this.data = value
+    },
+    getItem() {
+      return this.data
+    },
+  }
+  writeLayoutDraft(storage, "old", before.settings, before.editorTopicIds, settings)
+  const original = readLayoutDraft(storage)
+  const snapshot = {
+    siteSha: "current",
+    settings: { ...settings, topics: [...settings.topics, two, one, other] },
+    catalog: { articles: [] },
+  }
+  const advanced = rebaseTopicDraft(original, snapshot)
+  assert.equal(advanced.openedSha, "current")
+  assert.deepEqual(advanced.editorTopicIds, [local.id])
+  assert.equal(advanced.settings.home.title, before.settings.home.title)
+  assert.deepEqual(advanced.settings.topics, [...snapshot.settings.topics, local])
+  assert.deepEqual(advanced.baseSettings, snapshot.settings)
+  assert.deepEqual(readLayoutDraft(storage), original)
+  for (const edit of [
+    (s) => (s.home.title = "外部变化"),
+    (s) => (s.topics[0].visible = !s.topics[0].visible),
+    (s) => s.topics.reverse(),
+    (s) => (s.topics.at(-1).title = "另一个显示名"),
+  ]) {
+    const changed = structuredClone(snapshot)
+    edit(changed.settings)
+    assert.equal(rebaseTopicDraft(original, changed), original)
+  }
+  const old = { ...original, baseSettings: undefined }
+  assert.equal(rebaseTopicDraft(old, snapshot), old)
+})
+
+test("a late publication preserves pending renames, explicit ordering and visibility edits locally", () => {
+  const topic = resolveTopic([], "文章分类").topic
+  const override = { ...topic, title: "待审的新名字", visible: false }
+  const draft = {
+    openedSha: "old",
+    baseSettings: settings,
+    settings: { ...settings, topics: [override, ...settings.topics] },
+    editorTopicIds: [topic.id],
+  }
+  const snapshot = {
+    siteSha: "new",
+    settings: { ...settings, topics: [...settings.topics, topic] },
+    catalog: { articles: [] },
+  }
+  const result = rebaseTopicDraft(draft, snapshot)
+  assert.equal(result.openedSha, "new")
+  assert.deepEqual(result.settings.topics[0], override)
+  assert.deepEqual(result.editorTopicIds, [])
+  assert.equal(snapshot.settings.topics.at(-1).visible, true)
+  assert.equal(snapshot.settings.topics.at(-1).title, topic.category)
 })
 
 test("the editor sees current draft topics without publishing the layout or private categories", () => {
@@ -356,6 +435,7 @@ const snapshot = (sha = "original", articles = [article]) => ({
   tree: "tree",
   entries: new Map([["library/notes/a.md", { sha }]]),
   catalog: { version: 2, articles },
+  settings,
 })
 const revision = () => ({
   ...article,
@@ -417,6 +497,8 @@ test("publishing an editing draft atomically updates the original route and reti
   })
   assert.equal(tree[2].path, `library/${draft.file}`)
   assert.equal(tree[2].sha, null)
+  assert.equal(tree[3].path, "library/site.json")
+  assert.equal(JSON.parse(tree[3].content).topics.at(-1).category, article.category)
   assert.equal(calls.at(-1).body.force, false)
 })
 test("new editing drafts reject a newer published version or an existing editing draft", async () => {
@@ -867,6 +949,11 @@ test("successful ref writes return exact committed content and conflict baseline
   assert.equal(result.snapshot.commit, result.sha)
   assert.equal(result.snapshot.tree, "new")
   assert.deepEqual(result.snapshot.catalog.articles[0], edited)
+  assert.deepEqual(result.snapshot.settings.topics.at(-1), resolveTopic([], article.category).topic)
+  assert.equal(
+    result.snapshot.siteSha,
+    await gitBlobSha(calls[0].body.tree.find((item) => item.path === "library/site.json").content),
+  )
   const beforeRead = calls.length
   assert.deepEqual(await client.read(edited, result.snapshot), { text, sha: expected })
   assert.equal(calls.length, beforeRead)

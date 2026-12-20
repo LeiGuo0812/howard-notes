@@ -410,6 +410,20 @@ test("previews use source text without code/HTML, and never include private note
   assert.ok(!JSON.stringify(data).includes("private-note"))
   assert.deepEqual(sources.get("notes/1.md"), bytes)
 })
+test("unpublished categories cannot generate public topic previews, links or empty routes", () => {
+  const secret = "独立私密分类"
+  const articles = [article(1), article(2, { category: secret, published: false })]
+  const { data, output } = generateSitePages(
+    settings,
+    { version: 2, articles },
+    readActivity(articles),
+  )
+  assert.ok(!data.topics.some((topic) => topic.category === secret))
+  assert.doesNotMatch(JSON.stringify(data), /独立私密分类/)
+  const derived = topicList(settings, articles).find((t) => t.category === secret)
+  assert.ok(!output.has("topics/" + derived.id + ".md"))
+})
+
 test("renaming or hiding a topic preserves original category, stable URL and article source", () => {
   const changed = structuredClone(settings),
     articles = [article(1)],

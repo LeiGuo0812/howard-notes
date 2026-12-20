@@ -8,6 +8,7 @@ import {
   runPublicationJob,
   runPendingPublications,
 } from "./publication-jobs.mjs"
+import { defaultTopic } from "../scripts/lib/site-settings.mjs"
 import { persistPersonalArticle, getPersonalArticle } from "./personal-notes.mjs"
 
 const origin = "https://notes.example"
@@ -212,6 +213,9 @@ function fixture({ published = false } = {}) {
     sqlite
       .prepare("INSERT INTO public_payloads(revision,name,body) VALUES(?,?,?)")
       .run(revision, "catalog", JSON.stringify(catalog))
+    sqlite
+      .prepare("INSERT INTO public_payloads(revision,name,body) VALUES(?,?,?)")
+      .run(revision, "settings", files.get("library/site.json"))
     for (const item of catalog.articles.filter((a) => a.published))
       sqlite
         .prepare("INSERT INTO public_documents(revision,id,source_sha,body) VALUES(?,?,?,?)")
@@ -236,6 +240,99 @@ function fixture({ published = false } = {}) {
   }
   return { sqlite, DB, env, files, state, fetcher, call, note, sync, queue }
 }
+
+test("only the chosen public category joins the current Git layout and article in one ref update", async () => {
+  const f = fixture()
+  const category = "本次公开专题"
+  for (const [id, label, draft] of [
+    ["private-only", "私密独有", false],
+    ["draft-only", "草稿独有", true],
+  ])
+    await f.note("本机未发布原文", 0, { id, file: "notes/" + id + ".md", category: label, draft })
+  await f.note(raw, 0, { category, draft: true })
+  const job = await f.queue("publish-private", {
+    settings: { topics: [defaultTopic("未发布设置")] },
+  })
+  const changed = structuredClone(settings)
+  changed.home.title = "其他客户端刚保存的标题"
+  f.files.set("library/site.json", JSON.stringify(changed))
+  assert.equal(f.state.writes, 0)
+  const pending = await runPublicationJob(f.env, f.DB, job.id, f.fetcher)
+  assert.equal(pending.status, "awaiting_sync")
+  assert.equal(f.state.writes, 1)
+  assert.deepEqual(f.state.prepared.map((e) => e.path).sort(), [
+    "library/catalog.json",
+    "library/notes/private-note.md",
+    "library/site.json",
+  ])
+  assert.deepEqual(JSON.parse(f.files.get("library/site.json")), {
+    ...changed,
+    topics: [...changed.topics, defaultTopic(category)],
+  })
+  assert.equal(JSON.parse(f.files.get("library/catalog.json")).articles[0].category, category)
+  assert.equal(f.files.get("library/notes/private-note.md"), raw)
+  assert.doesNotMatch([...f.files.values()].join(""), /私密独有|草稿独有|未发布设置|本机未发布原文/)
+  f.sync()
+  assert.equal((await runPublicationJob(f.env, f.DB, job.id, f.fetcher)).status, "completed")
+  for (const id of ["private-only", "draft-only"])
+    assert.equal((await getPersonalArticle(f.DB, id)).status, "ACTIVE")
+})
+
+test("moving an existing public article to a new topic and publishing again reuses the topic", async () => {
+  const f = fixture({ published: true })
+  const baseline = { article: publicMetadata, sha: sha(raw) }
+  const category = "公开文章改分类"
+  await f.note(raw, 0, { category })
+  const job = await f.queue("publish-private", { publicBaseline: baseline })
+  const first = await runPublicationJob(f.env, f.DB, job.id, f.fetcher)
+  assert.equal(first.status, "awaiting_sync")
+  const after = f.files.get("library/site.json")
+  assert.equal(JSON.parse(after).topics.at(-1).category, category)
+  const id = "second"
+  await f.note("另一篇", 0, { id, category, file: "notes/second.md" })
+  const next = await f.queue("publish-private", { articleId: id })
+  const second = await runPublicationJob(f.env, f.DB, next.id, f.fetcher)
+  assert.equal(second.status, "awaiting_sync")
+  assert.equal(f.files.get("library/site.json"), after)
+  assert.ok(!f.state.prepared.some((e) => e.path === "library/site.json"))
+})
+
+test("an existing topic keeps its hidden flag, custom title and URL byte for byte", async () => {
+  const f = fixture()
+  const existing = structuredClone(settings)
+  Object.assign(existing.topics[0], { id: "keep-this-url", title: "自定显示名称", visible: false })
+  const bytes = JSON.stringify(existing)
+  f.files.set("library/site.json", bytes)
+  await f.note(raw, 0, { category: existing.topics[0].category })
+  const job = await f.queue()
+  assert.equal((await runPublicationJob(f.env, f.DB, job.id, f.fetcher)).status, "awaiting_sync")
+  assert.equal(f.files.get("library/site.json"), bytes)
+  assert.deepEqual(
+    f.state.prepared.map((e) => e.path),
+    ["library/catalog.json", "library/notes/private-note.md"],
+  )
+})
+
+test("invalid new topics stop publication before any Git write and preserve the private original", async () => {
+  for (const reason of ["limit", "id", "title", "length"]) {
+    const f = fixture()
+    const changed = structuredClone(settings)
+    const category = reason === "length" ? "字".repeat(61) : "新专题名称"
+    if (reason === "limit")
+      changed.topics = Array.from({ length: 80 }, (_, i) => defaultTopic("分类" + i))
+    if (reason === "id") changed.topics[0].id = defaultTopic(category).id
+    if (reason === "title") changed.topics[0].title = category
+    f.files.set("library/site.json", JSON.stringify(changed))
+    await f.note(raw, 0, { category })
+    const job = await f.queue()
+    const result = await runPublicationJob(f.env, f.DB, job.id, f.fetcher)
+    assert.equal(result.status, "conflict")
+    assert.match(result.error, /专题/)
+    assert.equal(f.state.writes, 0)
+    assert.equal(f.state.prepared, null)
+    assert.equal((await getPersonalArticle(f.DB, metadata.id)).status, "ACTIVE")
+  }
+})
 
 test("durable publication survives closing browser and only reports completion after verified live projection", async () => {
   const f = fixture()
@@ -272,6 +369,12 @@ test("accepted Git ref update with lost response is acknowledged without duplica
   assert.equal(f.files.get("library/notes/private-note.md"), raw)
   const retry = await runPublicationJob(f.env, f.DB, job.id, f.fetcher)
   assert.equal(retry.status, "awaiting_sync")
+  assert.equal(
+    JSON.parse(f.files.get("library/site.json")).topics.filter(
+      (t) => t.category === metadata.category,
+    ).length,
+    1,
+  )
   assert.equal(f.state.writes, 1)
   f.sync()
   const done = await runPublicationJob(f.env, f.DB, job.id, f.fetcher)
@@ -326,7 +429,8 @@ test("privatization requires exact saved private original and removes current Gi
 
 test("privatization keeps the user's explicitly saved private edit while checking the old public baseline", async () => {
   const f = fixture({ published: true })
-  await f.note("用户修改后选择存为私密")
+  const before = f.files.get("library/site.json")
+  await f.note("用户修改后选择存为私密", 0, { category: "撤下后私密专题" })
   const job = await f.queue("privatize-public", {
     publicBaseline: { article: publicMetadata, sha: sha(raw) },
   })
@@ -335,6 +439,8 @@ test("privatization keeps the user's explicitly saved private edit while checkin
   assert.equal(f.files.has("library/notes/private-note.md"), false)
   assert.equal(f.state.writes, 1)
   assert.equal((await getPersonalArticle(f.DB, metadata.id)).raw, "用户修改后选择存为私密")
+  assert.equal(f.files.get("library/site.json"), before)
+  assert.ok(!JSON.stringify(f.state.prepared).includes("撤下后私密专题"))
 })
 
 test("privatization lost acknowledgement deletes only once and retains original private text", async () => {
@@ -544,6 +650,40 @@ test("a later commit that republishes a withdrawn article cannot falsely complet
     f.sqlite.prepare("SELECT token_cipher FROM publication_jobs").get().token_cipher,
     null,
   )
+})
+
+test("a source hash alone cannot acknowledge missing settings or a category-only change", async () => {
+  for (const payload of ["catalog", "settings"]) {
+    const f = fixture()
+    await f.note(raw, 0, { category: "新增公开分类" })
+    const job = await f.queue()
+    await runPublicationJob(f.env, f.DB, job.id, f.fetcher)
+    f.sync()
+    const changed = JSON.parse(
+      f.files.get("library/" + (payload === "settings" ? "site" : "catalog") + ".json"),
+    )
+    if (payload === "settings") changed.topics.pop()
+    else changed.articles[0].category = "后续分类"
+    f.sqlite
+      .prepare("UPDATE public_payloads SET body=? WHERE name=?")
+      .run(JSON.stringify(changed), payload)
+    const result = await runPublicationJob(f.env, f.DB, job.id, f.fetcher)
+    assert.equal(result.status, "conflict")
+    assert.match(result.error, /专题/)
+    assert.equal((await getPersonalArticle(f.DB, metadata.id)).status, "ACTIVE")
+    assert.equal(f.state.writes, 1)
+  }
+})
+test("tasks checkpointed before topic verification still finish without writing Git again", async () => {
+  const f = fixture()
+  await f.note()
+  const job = await f.queue()
+  await runPublicationJob(f.env, f.DB, job.id, f.fetcher)
+  f.sqlite.exec("UPDATE publication_jobs SET checkpoint=json_remove(checkpoint,'$.verifyTopic')")
+  f.sync()
+  f.sqlite.exec("DELETE FROM public_payloads WHERE name='settings'")
+  assert.equal((await runPublicationJob(f.env, f.DB, job.id, f.fetcher)).status, "completed")
+  assert.equal(f.state.writes, 1)
 })
 
 test("same commit identity without the desired live source hash cannot complete a publication", async () => {
