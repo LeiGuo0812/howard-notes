@@ -221,6 +221,16 @@ if (
 )
   failures.push("Expected a compact article catalog and a single visible first page")
 const adminMarkup = await fs.readFile("public/admin/index.html", "utf8")
+for (const id of [
+  "category",
+  "create-topic",
+  "article-topic-name",
+  "confirm-topic",
+  "cancel-topic",
+]) {
+  if (![adminMarkup, workspaceTemplate].every((markup) => markup.includes('id="' + id + '"')))
+    failures.push("Missing inline article topic control: " + id)
+}
 for (const group of ["home", "appearance", "content", "maintenance"])
   if (
     !adminMarkup.includes('data-settings-group="' + group + '"') ||

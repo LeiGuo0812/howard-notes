@@ -3,7 +3,7 @@ import { rememberSession, clearSession } from "./session.mjs"
 import { PersonalLibrary } from "./personal-library.mjs"
 import { createDurableDraftController } from "./durable-drafts.mjs"
 import { validateCatalog } from "../scripts/lib/catalog.mjs"
-import { editorTopics } from "./layout-draft.mjs"
+import { editorTopics, findTopic } from "./layout-draft.mjs"
 import { formatSelection, TextHistory } from "./formatting.mjs"
 import { createPreview } from "./preview.mjs"
 import { createSettings } from "./settings.mjs"
@@ -413,6 +413,9 @@ export function createWorkspace(root, options = {}) {
           "input:not(#slug):not(#image),select,textarea,[data-format],button[data-view]",
         ) ||
           [
+            "create-topic",
+            "confirm-topic",
+            "cancel-topic",
             "undo",
             "redo",
             "insert-link",
@@ -520,15 +523,94 @@ export function createWorkspace(root, options = {}) {
     discardRecovery()
     return true
   }
+  const category = $("category")
+  const topicEntry = $("article-topic-entry")
+  const topicName = $("article-topic-name")
+  const topicStatus = $("article-topic-status")
+  let selectedCategory = ""
   function renderCategories(value) {
-    const select = $("category")
-    select.replaceChildren(new Option("选择专题", ""))
+    category.replaceChildren(new Option("选择专题", ""))
+    const add = new Option("＋ 新增专题", "")
+    add.dataset.createTopic = "true"
+    category.add(add)
     for (const topic of editorTopics(snapshot, settings.topicDraft()))
-      select.add(new Option(topic.title, topic.category))
-    if (value && ![...select.options].some((option) => option.value === value))
-      select.add(new Option(value, value))
-    select.value = value || ""
+      category.add(new Option(topic.title, topic.category))
+    selectCategory(value)
   }
+  function selectCategory(value) {
+    // Recoveries and edits made during a save can outlive a topic in the layout.
+    if (value && ![...category.options].some((option) => option.value === value))
+      category.add(new Option(value, value))
+    selectedCategory = value || ""
+    category.value = selectedCategory
+  }
+  function topicMessage(text = "", error = false) {
+    topicStatus.textContent = text
+    topicStatus.classList.toggle("error", error)
+    topicName.setAttribute("aria-invalid", String(error))
+  }
+  function showTopicEntry(open, focus = true) {
+    topicEntry.hidden = !open
+    $("create-topic").setAttribute("aria-expanded", String(open))
+    if (!open) topicName.value = ""
+    topicMessage()
+    if (open)
+      topicEntry
+        .closest(".publish-fields")
+        .scrollIntoView({ block: "nearest", behavior: "instant" })
+    if (focus) (open ? topicName : category).focus({ preventScroll: true })
+  }
+  function confirmTopic() {
+    const name = topicName.value.trim()
+    try {
+      // Reuse renamed and private-only categories by stable key. Never copy
+      // the owner's merged library into the public layout or its preview.
+      const existing = name && findTopic(editorTopics(snapshot, settings.topicDraft()), name)
+      const result = existing ? { topic: existing, created: false } : settings.addEditorTopic(name)
+      renderCategories(result.topic.category)
+      showTopicEntry(false)
+      if (!result.created) topicMessage("已选中已有专题。")
+      else if (result.persisted) topicMessage("已添加到页面设置草稿。")
+      else topicMessage("专题已选中，页面设置未能暂存，请在离开前检查设置。", true)
+      updateState()
+      persistRecovery()
+    } catch (error) {
+      topicMessage(error.message, true)
+      topicName.focus()
+    }
+  }
+  listen(category, "change", () => {
+    if (category.selectedOptions[0]?.dataset.createTopic) {
+      category.value = selectedCategory
+      showTopicEntry(true)
+      return
+    }
+    selectedCategory = category.value
+    showTopicEntry(false, false)
+    updateState()
+  })
+  listen($("create-topic"), "click", () => showTopicEntry(topicEntry.hidden))
+  listen($("confirm-topic"), "click", confirmTopic)
+  listen($("cancel-topic"), "click", () => showTopicEntry(false))
+  listen(topicName, "input", (event) => {
+    event.stopPropagation()
+    topicMessage()
+  })
+  listen(topicEntry, "keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) {
+      event.stopPropagation()
+      return
+    }
+    if (event.key === "Escape") {
+      event.preventDefault()
+      event.stopPropagation()
+      showTopicEntry(false)
+    } else if (event.target === topicName && event.key === "Enter") {
+      event.preventDefault()
+      event.stopPropagation()
+      confirmTopic()
+    }
+  })
   function renderList() {
     const query = $("search").value.trim().toLocaleLowerCase()
     const topics = editorTopics(snapshot, settings.topicDraft()),
@@ -805,6 +887,7 @@ export function createWorkspace(root, options = {}) {
             : "私密"
           : "未发布"
     for (const key of ["title", "description"]) $(key).value = article?.[key] || ""
+    if (!continuation) showTopicEntry(false, false)
     renderCategories(article?.category)
     $("slug").value = article?.id || `note-${crypto.randomUUID()}`
     $("slug").readOnly = !!article
@@ -824,7 +907,8 @@ export function createWorkspace(root, options = {}) {
         if (["slug", "published"].includes(key)) continue
         if (continuation.form[key] === continuation.submitted[key]) continue
         const input = $(key)
-        if (input.type === "checkbox") input.checked = continuation.form[key]
+        if (key === "category") selectCategory(continuation.form[key])
+        else if (input.type === "checkbox") input.checked = continuation.form[key]
         else input.value = continuation.form[key]
       }
       $("body").setSelectionRange(continuation.selection.start, continuation.selection.end)
@@ -919,12 +1003,8 @@ export function createWorkspace(root, options = {}) {
     savedForm = restored.savedForm
     for (const key of formKeys) {
       const input = $(key)
-      if (
-        key === "category" &&
-        ![...input.options].some((option) => option.value === restored.form[key])
-      )
-        input.add(new Option(restored.form[key], restored.form[key]))
-      if (input.type === "checkbox") input.checked = restored.form[key]
+      if (key === "category") selectCategory(restored.form[key])
+      else if (input.type === "checkbox") input.checked = restored.form[key]
       else input.value = restored.form[key]
     }
     history.reset($("body").value)
@@ -1461,6 +1541,11 @@ export function createWorkspace(root, options = {}) {
     if (busy) return
     const submit = event.submitter?.id
     if (!["save-draft", "save-private", "save"].includes(submit)) return
+    if (!topicEntry.hidden && topicName.value.trim()) {
+      topicMessage("请先添加或取消新专题。", true)
+      topicName.focus()
+      return
+    }
     const draft = submit === "save-draft"
     const privateArticle = submit === "save-private" || $("private-article").checked
     const published = submit === "save" && !privateArticle
@@ -1478,11 +1563,7 @@ export function createWorkspace(root, options = {}) {
       return
     if (!published) {
       if (!$("title").value.trim()) $("title").value = "未命名文章"
-      if (!$("category").value) {
-        if (![...$("category").options].some((option) => option.value === "未分类"))
-          $("category").add(new Option("未分类", "未分类"))
-        $("category").value = "未分类"
-      }
+      if (!category.value) selectCategory("未分类")
     }
     const edited = {
       ...(current || {}),

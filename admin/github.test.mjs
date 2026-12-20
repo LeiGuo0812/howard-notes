@@ -11,7 +11,10 @@ import {
   writeLayoutDraft,
   clearLayoutDraft,
   editorTopics,
+  resolveTopic,
+  unpublishedTopicNames,
 } from "./layout-draft.mjs"
+import { topicList } from "../scripts/lib/site-settings.mjs"
 import { TRASH_RETENTION_MS, trashPaths, trashRecordContent } from "./trash.mjs"
 const settings = JSON.parse(await fs.readFile("library/site.json", "utf8"))
 
@@ -69,11 +72,54 @@ test("layout drafts persist the original version without credentials or reposito
   assert.equal(restored.openedSha, "baseline-sha")
   assert.deepEqual(restored.settings, settings)
   assert.ok(!JSON.stringify(restored).includes("token"))
+  const key = "howard-notes:layout-draft:v1"
+  delete restored.editorTopicIds
+  storage.setItem(key, JSON.stringify(restored))
+  assert.deepEqual(readLayoutDraft(storage).editorTopicIds, [])
+  writeLayoutDraft(storage, "baseline-sha", settings, ["topic-new"])
+  assert.deepEqual(readLayoutDraft(storage).editorTopicIds, ["topic-new"])
+  assert.deepEqual(readLayoutDraft(storage).settings, settings)
   clearLayoutDraft(storage)
   assert.equal(readLayoutDraft(storage), null)
   storage.setItem("howard-notes:layout-draft:v1", "broken-json")
   assert.equal(readLayoutDraft(storage), null)
 })
+test("creating a topic inline uses the same URL as publishing the article first", () => {
+  const { topic, created } = resolveTopic([], "  图谱与笔记  ")
+  assert.equal(created, true)
+  const article = { category: "图谱与笔记", published: true }
+  assert.deepEqual(topicList({ topics: [] }, [article]), [{ ...topic, count: 1 }])
+  const renamed = { ...topic, title: "新标题", visible: false }
+  for (const name of [topic.category, " 新标题 "])
+    assert.deepEqual(resolveTopic([renamed], name), { topic: renamed, created: false })
+  assert.throws(() => resolveTopic([], "   "), /请输入/)
+  assert.throws(() => resolveTopic([], "名".repeat(61)), /60/)
+  assert.throws(() => resolveTopic(Array(80).fill(topic), "新专题"), /80/)
+  assert.throws(
+    () => resolveTopic([{ ...topic, title: "其他", category: "别名" }], topic.category),
+    /标识重复/,
+  )
+})
+
+test("layout publication warns for new editor topics even if renamed or hidden, but excludes public ones", () => {
+  const topics = ["来自设置", "已公开文章", "私密文章", "尚未使用", "手动设置"].map(
+    (name) => resolveTopic([], name).topic,
+  )
+  const ids = new Set(topics.slice(0, 4).map((item) => item.id))
+  topics[2].visible = false
+  topics[2].title = "改名后"
+  const snapshot = {
+    settings: { topics: [topics[0]] },
+    catalog: {
+      articles: [
+        { category: topics[1].category, published: true },
+        { category: topics[2].category, published: false },
+      ],
+    },
+  }
+  assert.deepEqual(unpublishedTopicNames(topics, ids, snapshot), ["改名后（私密文章）", "尚未使用"])
+})
+
 test("the editor sees current draft topics without publishing the layout or private categories", () => {
   const original = { id: "public", category: "原类别", title: "原专题", visible: true }
   const snapshot = {

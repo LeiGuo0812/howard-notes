@@ -1,4 +1,4 @@
-import { categoryId, validateSite, topicList } from "../scripts/lib/site-settings.mjs"
+import { validateSite, topicList } from "../scripts/lib/site-settings.mjs"
 import {
   ACCENT_COLORS,
   DEFAULT_DESIGN,
@@ -17,7 +17,13 @@ import { imageHostSettings } from "../scripts/lib/image-host.mjs"
 import { GitHubImageHost } from "./images.mjs"
 import { brokerOrigin } from "./auth.mjs"
 import { createSitePreview } from "./site-preview.mjs"
-import { readLayoutDraft, writeLayoutDraft, clearLayoutDraft } from "./layout-draft.mjs"
+import {
+  readLayoutDraft,
+  writeLayoutDraft,
+  clearLayoutDraft,
+  resolveTopic,
+  unpublishedTopicNames,
+} from "./layout-draft.mjs"
 import { publicLibrarySnapshot } from "./public-library.mjs"
 const node = (tag, text, cls) => {
   const el = document.createElement(tag)
@@ -52,6 +58,7 @@ export function createSettings({
     target.addEventListener(type, handler, { ...options, signal: listeners.signal })
   const dragCleanups = new Set()
   let disposed = false
+  let editorTopicIds = new Set()
   let working,
     baseline = "",
     openedSha,
@@ -87,23 +94,25 @@ export function createSettings({
     }
     select.replaceChildren(...groups.values())
   }
-  const persist = () => {
+  const persist = (currentSha = getSnapshot().siteSha) => {
     try {
       validateSite(working)
       if (!storage) throw new Error("unavailable")
-      if (dirty()) writeLayoutDraft(storage, openedSha, working)
+      if (dirty()) writeLayoutDraft(storage, openedSha, working, [...editorTopicIds])
       else clearLayoutDraft(storage)
       $("settings-state").textContent = dirty()
-        ? openedSha !== getSnapshot().siteSha
+        ? openedSha !== currentSha
           ? "草稿版本已过期"
           : "草稿已暂存"
         : "已发布"
+      return true
     } catch {
       $("settings-state").textContent = "未暂存，可导出"
+      return false
     }
   }
-  const changed = () => {
-    persist()
+  const changed = (currentSha) => {
+    const persisted = persist(currentSha)
     $("image-host-state").textContent = ""
     if (!$("authorize-images").hidden) {
       const link = new URL($("authorize-images").href)
@@ -111,6 +120,7 @@ export function createSettings({
       $("authorize-images").href = link.href
     }
     preview.update()
+    return persisted
   }
   function bindFields() {
     for (const input of $("site-form").querySelectorAll("[data-setting]")) {
@@ -301,6 +311,7 @@ export function createSettings({
             message("此专题仍有文章，请先调整文章专题。", true)
             return
           }
+          editorTopicIds.delete(item.id)
           items.splice(items.indexOf(item), 1)
           renderRows()
           changed()
@@ -318,7 +329,7 @@ export function createSettings({
     ordered("collection-settings", working.collections, "collection")
     ordered("navigation-settings", working.navigation, "navigation")
   }
-  function load(snapshot, restoreDraft = true) {
+  function load(snapshot, restoreDraft = true, additions = []) {
     snapshot = publicLibrarySnapshot(snapshot)
     const themeTarget =
       root.host ||
@@ -334,6 +345,7 @@ export function createSettings({
     )
     baseline = JSON.stringify(working)
     const draft = restoreDraft && storage && readLayoutDraft(storage)
+    editorTopicIds = new Set(draft?.editorTopicIds)
     if (draft) {
       working = normalizeSite(draft.settings)
       working.imageHost = { ...imageHostSettings(working) }
@@ -341,9 +353,15 @@ export function createSettings({
       if (openedSha !== snapshot.siteSha)
         message("已恢复旧版本草稿；远端设置有更新，请先导出草稿再重新载入。", true)
     }
+    for (const topic of additions) {
+      if (!working.topics.some((item) => item.category === topic.category)) {
+        working.topics.push(topic)
+        editorTopicIds.add(topic.id)
+      }
+    }
     bindFields()
     renderRows()
-    changed()
+    changed(snapshot.siteSha)
     preview.load()
   }
   let requestedAuthorization = false
@@ -464,34 +482,32 @@ export function createSettings({
         throw error
       }
     })
+  function addTopic(raw, fromEditor = false) {
+    const snapshot = getSnapshot()
+    if (openedSha !== snapshot.siteSha) {
+      if (dirty()) throw new Error("页面设置已有更新，请先保留布局草稿并重新载入设置。")
+      load(snapshot, false)
+    }
+    const { topic, created } = resolveTopic(working.topics, raw)
+    if (!created) return { topic, created }
+    working.topics.push(topic)
+    if (fromEditor) editorTopicIds.add(topic.id)
+    ordered("topic-settings", working.topics, "topic")
+    return { topic, created, persisted: changed() }
+  }
   $("add-topic").onclick = () => {
-    const title = $("new-topic").value.trim()
-    if (!title) {
-      $("new-topic").focus()
-      return
+    const input = $("new-topic")
+    try {
+      const { created } = addTopic(input.value)
+      if (!created) throw new Error("专题已存在。")
+      input.value = ""
+    } catch (error) {
+      message(error.message, true)
+      input.focus()
     }
-    if (working.topics.some((topic) => topic.title === title || topic.category === title)) {
-      message("专题已存在。", true)
-      return
-    }
-    if (working.topics.length >= 80) {
-      message("最多可设置 80 个专题。", true)
-      return
-    }
-    working.topics.push({
-      // A first article may go public before the layout. Give both paths
-      // the same topic URL without ever changing an existing topic's ID.
-      id: categoryId(title),
-      title,
-      category: title,
-      visible: true,
-    })
-    $("new-topic").value = ""
-    renderRows()
-    changed()
   }
   $("new-topic").onkeydown = (event) => {
-    if (event.key === "Enter") {
+    if (!event.isComposing && event.key === "Enter") {
       event.preventDefault()
       $("add-topic").click()
     }
@@ -533,16 +549,22 @@ export function createSettings({
       message(error.message, true)
       return
     }
+    const names = unpublishedTopicNames(working.topics, editorTopicIds, getSnapshot())
+    if (
+      names.length &&
+      !confirm("发布页面会公开以下专题名称，即使文章仍为私密。确认发布？\n" + names.join("、"))
+    )
+      return
     action(
       async () => {
         message("正在发布页面…")
-        const result = await getSnapshot().client.saveSettings({
-          openedSha,
-          settings: structuredClone(working),
-        })
-        if (storage) clearLayoutDraft(storage)
+        const submitted = structuredClone(working)
+        const result = await getSnapshot().client.saveSettings({ openedSha, settings: submitted })
         const latest = result.snapshot || (await refresh())
-        load(latest, false)
+        // The editor can append topics while the layout write is in flight.
+        // Rebase only those additions, never publish them with the earlier save.
+        const additions = working.topics.slice(submitted.topics.length)
+        load(latest, false, additions)
         const sync = await onSaved(latest, result)
         message(
           sync?.status === "synchronized"
@@ -581,6 +603,7 @@ export function createSettings({
   return {
     load,
     dirty,
+    addEditorTopic: (raw) => addTopic(raw, true),
     topicDraft: () => (dirty() ? { openedSha, settings: working } : null),
     setVisible(value) {
       active = !!value

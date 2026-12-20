@@ -1,4 +1,4 @@
-import { topicList, validateSite } from "../scripts/lib/site-settings.mjs"
+import { categoryId, topicList, validateSite } from "../scripts/lib/site-settings.mjs"
 const KEY = "howard-notes:layout-draft:v1"
 export function readLayoutDraft(storage) {
   try {
@@ -7,15 +7,22 @@ export function readLayoutDraft(storage) {
     const value = JSON.parse(raw)
     if (value.version !== 1 || typeof value.openedSha !== "string") return null
     validateSite(value.settings)
+    value.editorTopicIds = Array.isArray(value.editorTopicIds) ? value.editorTopicIds : []
     return value
   } catch {
     return null
   }
 }
-export function writeLayoutDraft(storage, openedSha, settings) {
+export function writeLayoutDraft(storage, openedSha, settings, editorTopicIds = []) {
   storage.setItem(
     KEY,
-    JSON.stringify({ version: 1, openedSha, settings, savedAt: new Date().toISOString() }),
+    JSON.stringify({
+      version: 1,
+      openedSha,
+      settings,
+      editorTopicIds,
+      savedAt: new Date().toISOString(),
+    }),
   )
 }
 export function clearLayoutDraft(storage) {
@@ -34,4 +41,39 @@ export function editorTopics(snapshot, draft) {
     byCategory.set(topic.category, { ...topic, title })
   }
   return [...byCategory.values()]
+}
+
+// Creation uses the same stable ID as an article published before its layout.
+// A display title may have changed independently of the stored category.
+export function findTopic(topics, title) {
+  return (
+    topics.find((item) => item.title.trim() === title) ||
+    topics.find((item) => item.category === title)
+  )
+}
+
+export function resolveTopic(topics, raw) {
+  const title = raw.trim()
+  if (!title) throw new Error("请输入专题名称。")
+  if (title.length > 60) throw new Error("专题名称不能超过 60 个字符。")
+  const match = findTopic(topics, title)
+  if (match) return { topic: match, created: false }
+  if (topics.length >= 80) throw new Error("最多可设置 80 个专题。")
+  const id = categoryId(title)
+  if (topics.some((item) => item.id === id)) throw new Error("专题标识重复，请换一个名称。")
+  return { topic: { id, title, category: title, visible: true }, created: true }
+}
+
+// Only explicit additions from the article editor need a disclosure before
+// their names are first included in a public layout. Keep provenance local.
+export function unpublishedTopicNames(topics, editorTopicIds, snapshot) {
+  const known = new Set([
+    ...snapshot.settings.topics.map((topic) => topic.category),
+    ...snapshot.catalog.articles.filter((a) => a.published).map((a) => a.category),
+  ])
+  return topics
+    .filter((topic) => editorTopicIds.has(topic.id) && !known.has(topic.category))
+    .map((topic) =>
+      topic.title === topic.category ? topic.title : topic.title + "（" + topic.category + "）",
+    )
 }
