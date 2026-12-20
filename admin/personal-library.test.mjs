@@ -295,6 +295,29 @@ test("a successful settings save during personal initialization keeps its newer 
   assert.equal(loaded.privateArticles.get("private").version, 1)
   assert.equal(client.personalReady, true)
 })
+test("a settings-first save supplies the first editor with its accepted topics even when the Git ref lags", async () => {
+  const { client, git, publicSnapshot, rows } = fixture()
+  await client.settingsSnapshot()
+  const accepted = {
+    ...publicSnapshot,
+    commit: "layout",
+    tree: "layout-tree",
+    siteSha: "new-layout",
+    settings: { topics: [{ id: "new-topic", title: "新专题", category: "新专题", visible: true }] },
+  }
+  git.saveSettings = async () => ({ sha: accepted.commit, snapshot: accepted })
+  await client.saveSettings({ openedSha: "settings-baseline", settings: accepted.settings })
+  rows.set("private", { article: article("private"), version: 1, status: "ACTIVE", sha: "pv:1" })
+  git.snapshot = async () => assert.fail("first owner initialization already has the accepted tree")
+  const full = await client.ensureSnapshot()
+  assert.equal(full.publicSnapshot, accepted)
+  assert.equal(full.settings.topics[0].category, "新专题")
+  assert.ok(full.privateArticles.has("private"))
+  const external = { ...publicSnapshot, commit: "external", siteSha: "newer" }
+  git.snapshot = async () => external
+  assert.equal((await client.snapshot()).publicSnapshot, external)
+})
+
 test("an ordinary refresh remains fresh even after settings and owner initialization succeeded", async () => {
   const { client, git, publicSnapshot } = fixture()
   await client.settingsSnapshot()

@@ -1,4 +1,4 @@
-import { validateSite, topicList } from "../scripts/lib/site-settings.mjs"
+import { categoryId, validateSite, topicList } from "../scripts/lib/site-settings.mjs"
 import {
   ACCENT_COLORS,
   DEFAULT_DESIGN,
@@ -479,7 +479,9 @@ export function createSettings({
       return
     }
     working.topics.push({
-      id: `topic-${crypto.randomUUID()}`,
+      // A first article may go public before the layout. Give both paths
+      // the same topic URL without ever changing an existing topic's ID.
+      id: categoryId(title),
       title,
       category: title,
       visible: true,
@@ -579,6 +581,7 @@ export function createSettings({
   return {
     load,
     dirty,
+    topicDraft: () => (dirty() ? { openedSha, settings: working } : null),
     setVisible(value) {
       active = !!value
       if (active) measure()

@@ -85,7 +85,7 @@
                 <button id="delete-draft" class="danger" type="button">删除草稿</button>
                 <button id="delete-article" class="danger" type="button" hidden>删除文章</button>
                 <button id="save-draft" type="submit" formnovalidate>存草稿</button>
-                <button id="save-private" type="submit">存为私密</button>
+                <button id="save-private" type="submit" hidden>存为私密</button>
                 <button id="save" class="primary" type="submit">发布</button>
               </div>
             </div>
@@ -100,9 +100,14 @@
               <label>专题<select id="category" required></select></label
               ><input id="published" type="hidden" value="false" />
               <span id="publication-state" class="publication-state">未发布</span>
-              <label class="checkbox" title="在首页精选文章模块与精选列表中展示"
-                ><input id="featured" type="checkbox" />精选</label
-              >
+              <div class="article-flags">
+                <label class="checkbox" title="只保存到私密文库，不对外发布">
+                  <input id="private-article" type="checkbox" autocomplete="off" />私密文章
+                </label>
+                <label class="checkbox" title="在首页精选文章模块与精选列表中展示">
+                  <input id="featured" type="checkbox" />精选
+                </label>
+              </div>
             </div>
             <details class="article-options">
               <summary>文章设置</summary>

@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { GitHubLibrary } from "./github.mjs"
 import {
   RECOVERY_FIELDS,
+  defaultPrivate,
   clearArticleRecovery,
   editorSourceText,
   listArticleRecoveries,
@@ -27,7 +28,10 @@ function fixture() {
     removeItem: (key) => values.delete(key),
   }
   const form = Object.fromEntries(
-    RECOVERY_FIELDS.map((key) => [key, key === "featured" ? false : ""]),
+    RECOVERY_FIELDS.map((key) => [
+      key,
+      key === "featured" || key === "private-article" ? false : "",
+    ]),
   )
   form.body = "修改正文\n"
   form.slug = "a"
@@ -105,6 +109,46 @@ test("new article recovery remains an insert and cancellation removes only its r
   clearArticleRecovery(storage, "new-note")
   assert.equal(listArticleRecoveries(storage).length, 1)
   assert.equal(readArticleRecovery(storage, "a").id, "a")
+})
+
+test("privacy is explicit for new notes and retained across drafts and local or cloud recovery", () => {
+  const { storage, recovery } = fixture()
+  const privateNote = { ...article, published: false, draft: false }
+  assert.equal(defaultPrivate(null), false)
+  assert.equal(defaultPrivate(article), false)
+  assert.equal(defaultPrivate(privateNote), true)
+  assert.equal(defaultPrivate({ ...privateNote, draft: true }), false)
+  assert.equal(defaultPrivate({ ...privateNote, draft: true, privateOnSave: true }), true)
+  assert.equal(defaultPrivate({ ...privateNote, draftOf: "public", draft: true }), false)
+  const next = { ...recovery, article: null, openedSha: null }
+  next.form["private-article"] = true
+  writeArticleRecovery(storage, next)
+  assert.equal(readArticleRecovery(storage, "a").form["private-article"], true)
+  assert.equal(recoveredBaseline(next, null, null).form["private-article"], true)
+  next.form["private-article"] = "false"
+  assert.throws(() => writeArticleRecovery(storage, next), /不完整/)
+})
+
+test("old recoveries infer private status without changing the saved edit baseline", () => {
+  const { storage, recovery } = fixture()
+  recovery.article = { ...article, published: false }
+  delete recovery.form["private-article"]
+  const previous = RECOVERY_FIELDS.slice(0, -1).map((key) => recovery.form[key])
+  recovery.savedForm = JSON.stringify(previous)
+  writeArticleRecovery(storage, recovery)
+  const local = readArticleRecovery(storage, "a")
+  const cloud = recoveredBaseline(recovery, recovery.article, "original")
+  for (const restored of [local, cloud]) {
+    assert.equal(restored.form["private-article"], true)
+    assert.deepEqual(JSON.parse(restored.savedForm), [...previous, true])
+    assert.equal(restored.openedSha, recovery.openedSha)
+  }
+  assert.equal(
+    recoveredBaseline({ ...recovery, article: null, openedSha: null }, null, null).form[
+      "private-article"
+    ],
+    false,
+  )
 })
 
 test("unmodified and edited source retain original BOM and newline convention", () => {

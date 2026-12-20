@@ -144,6 +144,7 @@ export async function createMaintenanceWorkspace({
   const operationLabels = {
     article: "正在发布文章…",
     draft: "正在保存草稿…",
+    private: "正在保存私密文章…",
     delete: "正在移入回收站…",
     unpublish: "正在撤下文章…",
     settings: "正在保存页面设置…",
@@ -293,8 +294,8 @@ export async function createMaintenanceWorkspace({
         )
       } else if (!publicOperation) {
         const completed = {
-          draft:
-            result.scope === "private" && !result.draft ? "私密原文已保存。" : "已存入草稿箱。",
+          draft: "已存入草稿箱。",
+          private: "私密原文已保存。",
           delete: "已移入回收站，保留 30 天。",
           restore: "已恢复文章。",
           purge: "已清理回收站。",
@@ -572,7 +573,7 @@ export async function createMaintenanceWorkspace({
     if (action === "reconnect") return reconnect()
     if (!account) return login()
     const serial = ++actionSerial
-    if (workspace.isBusy()) {
+    if (workspace.isBusy() && !(action === "new" && workspace.isSavingSettings())) {
       showCurrentWindow()
       showProgress("操作正在后台进行，可以收起窗口继续阅读。")
       return

@@ -210,6 +210,10 @@
   max-width: none;
 }
 @media (max-width: 800px) {
+  .article-sidebar {
+    position: static;
+    max-height: 290px;
+  }
   .maintenance-heading {
     padding: 12px;
   }

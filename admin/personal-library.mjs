@@ -191,8 +191,15 @@ export class PersonalLibrary {
             .slice(0, 8),
         )
     }
+    // Saving settings already returned a complete, acknowledged Git tree. On
+    // first use only, fill in its missing owner lists without reading a lagging
+    // branch ref. Explicit refreshes and conflict checks still resolve the ref.
+    const initialPublic =
+      preservePublicChanges && openedPublic && !openedPublic.settingsOnly
+        ? Promise.resolve(openedPublic)
+        : this.git.snapshot()
     const [publicSnapshot, privateList, recoveries, jobs] = await Promise.all([
-      this.git.snapshot().then((data) => {
+      initialPublic.then((data) => {
         if (onRows)
           partial(
             "articles",

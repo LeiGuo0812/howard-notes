@@ -12,7 +12,31 @@ export const RECOVERY_FIELDS = [
   "tags",
   "featured",
   "body",
+  "private-article",
 ]
+
+export function defaultPrivate(article) {
+  if (!article || article.published || article.draftOf) return false
+  return !article.draft || article.privateOnSave === true
+}
+
+// Existing browser records and cloud recoveries predate the visibility field.
+// Keep the original dirty-check baseline when migrating the old ordered array.
+function recoveryForm(value) {
+  const form = { ...value.form }
+  let savedForm = value.savedForm
+  if (form["private-article"] === undefined) {
+    form["private-article"] = defaultPrivate(value.article)
+    try {
+      const baseline = JSON.parse(savedForm)
+      if (Array.isArray(baseline) && baseline.length === RECOVERY_FIELDS.length - 1)
+        savedForm = JSON.stringify([...baseline, form["private-article"]])
+    } catch {
+      // An opaque baseline remains dirty and cannot silently discard edits.
+    }
+  }
+  return { form, savedForm }
+}
 
 function record(value) {
   if (!value || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.id)) return null
@@ -23,10 +47,16 @@ function record(value) {
     if (value.article.id !== value.id || !value.openedSha) return null
   }
   if (!value.form || typeof value.form !== "object") return null
+  const { form: fields, savedForm } = recoveryForm(value)
   const form = {}
   for (const field of RECOVERY_FIELDS) {
-    const input = value.form[field]
-    if (field === "featured" ? typeof input !== "boolean" : typeof input !== "string") return null
+    const input = fields[field]
+    if (
+      field === "featured" || field === "private-article"
+        ? typeof input !== "boolean"
+        : typeof input !== "string"
+    )
+      return null
     form[field] = input
   }
   // Only content and its original conflict baseline are retained. Session credentials never enter storage.
@@ -35,7 +65,7 @@ function record(value) {
     article: value.article === null ? null : structuredClone(value.article),
     openedSha: value.openedSha,
     raw: value.raw,
-    savedForm: value.savedForm,
+    savedForm,
     form,
     attachments: Array.isArray(value.attachments)
       ? structuredClone(value.attachments)
@@ -94,8 +124,7 @@ export function recoveredBaseline(recovery, latestArticle, latestSha) {
     article: recovery.article === null ? null : structuredClone(recovery.article),
     openedSha: recovery.openedSha,
     raw: recovery.raw,
-    savedForm: recovery.savedForm,
-    form: { ...recovery.form },
+    ...recoveryForm(recovery),
     attachments: structuredClone(recovery.attachments || []),
     stale:
       recovery.openedSha !== (latestSha ?? null) || !equal(recovery.article, latestArticle ?? null),

@@ -6,7 +6,12 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import os from "node:os"
 import { pruneTrashDirectory } from "../scripts/prune-trash.mjs"
-import { readLayoutDraft, writeLayoutDraft, clearLayoutDraft } from "./layout-draft.mjs"
+import {
+  readLayoutDraft,
+  writeLayoutDraft,
+  clearLayoutDraft,
+  editorTopics,
+} from "./layout-draft.mjs"
 import { TRASH_RETENTION_MS, trashPaths, trashRecordContent } from "./trash.mjs"
 const settings = JSON.parse(await fs.readFile("library/site.json", "utf8"))
 
@@ -69,6 +74,43 @@ test("layout drafts persist the original version without credentials or reposito
   storage.setItem("howard-notes:layout-draft:v1", "broken-json")
   assert.equal(readLayoutDraft(storage), null)
 })
+test("the editor sees current draft topics without publishing the layout or private categories", () => {
+  const original = { id: "public", category: "原类别", title: "原专题", visible: true }
+  const snapshot = {
+    siteSha: "base",
+    settings: { topics: [original] },
+    catalog: { articles: [{ category: "仅私密", published: false }] },
+  }
+  const fresh = { id: "new", category: "新增", title: "新增", visible: true }
+  const draft = {
+    openedSha: "base",
+    settings: {
+      topics: [{ ...original, title: "改名" }, fresh, { ...fresh, category: "空白", title: "  " }],
+    },
+  }
+  const before = structuredClone({ snapshot, draft })
+  const options = () =>
+    editorTopics(snapshot, draft).map(({ category, title }) => [category, title])
+  assert.deepEqual(options(), [
+    ["原类别", "改名"],
+    ["仅私密", "仅私密"],
+    ["新增", "新增"],
+  ])
+  assert.deepEqual({ snapshot, draft }, before)
+  draft.settings.topics.splice(1, 1)
+  assert.equal(
+    options().some(([category]) => category === "新增"),
+    false,
+  )
+  draft.settings.topics.push(fresh)
+  snapshot.siteSha = "newer"
+  assert.deepEqual(editorTopics(snapshot, draft), editorTopics(snapshot))
+  snapshot.settings.topics.push(fresh)
+  snapshot.catalog.articles.push({ category: "新增", published: true })
+  draft.openedSha = "newer"
+  assert.equal(options().filter(([category]) => category === "新增").length, 1)
+})
+
 test("restore previous layout reads settings history without creating a commit", async () => {
   const client = new GitHubLibrary("test-not-a-token"),
     calls = []

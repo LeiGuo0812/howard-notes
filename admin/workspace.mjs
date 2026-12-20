@@ -3,7 +3,7 @@ import { rememberSession, clearSession } from "./session.mjs"
 import { PersonalLibrary } from "./personal-library.mjs"
 import { createDurableDraftController } from "./durable-drafts.mjs"
 import { validateCatalog } from "../scripts/lib/catalog.mjs"
-import { topicList } from "../scripts/lib/site-settings.mjs"
+import { editorTopics } from "./layout-draft.mjs"
 import { formatSelection, TextHistory } from "./formatting.mjs"
 import { createPreview } from "./preview.mjs"
 import { createSettings } from "./settings.mjs"
@@ -15,6 +15,7 @@ import { createTagSuggestions } from "./tag-input.mjs"
 import { createRuntimePublisher, publicChange } from "./runtime-publish.mjs"
 import {
   RECOVERY_FIELDS,
+  defaultPrivate,
   listArticleRecoveries,
   readArticleRecovery,
   writeArticleRecovery,
@@ -61,6 +62,7 @@ export function createWorkspace(root, options = {}) {
     savedForm = "",
     images = [],
     busy = false,
+    savingSettings = false,
     articleScope = "published",
     previewTimer,
     previewVersion = 0,
@@ -406,6 +408,7 @@ export function createWorkspace(root, options = {}) {
       const mayEdit =
         editable &&
         withinEditor &&
+        (el.id !== "private-article" || savingSettings) &&
         (el.matches(
           "input:not(#slug):not(#image),select,textarea,[data-format],button[data-view]",
         ) ||
@@ -424,6 +427,7 @@ export function createWorkspace(root, options = {}) {
   }
   async function action(callback, { editable = false, completion, label = "正在处理…" } = {}) {
     if (busy) return
+    savingSettings = completion?.kind === "settings"
     lock(true, editable)
     let failed = false
     const started = performance.now()
@@ -447,6 +451,7 @@ export function createWorkspace(root, options = {}) {
       options.onActionError?.({ ...completion, error: error.message || "操作失败。" })
       if (client && error.status === 401) $("reconnect").hidden = false
     } finally {
+      savingSettings = false
       lock(false)
       options.onSettled?.({ completion: !!completion, failed })
     }
@@ -518,13 +523,15 @@ export function createWorkspace(root, options = {}) {
   function renderCategories(value) {
     const select = $("category")
     select.replaceChildren(new Option("选择专题", ""))
-    for (const topic of topicList(snapshot.settings, snapshot.catalog.articles))
+    for (const topic of editorTopics(snapshot, settings.topicDraft()))
       select.add(new Option(topic.title, topic.category))
+    if (value && ![...select.options].some((option) => option.value === value))
+      select.add(new Option(value, value))
     select.value = value || ""
   }
   function renderList() {
     const query = $("search").value.trim().toLocaleLowerCase()
-    const topics = topicList(snapshot.settings, snapshot.catalog.articles),
+    const topics = editorTopics(snapshot, settings.topicDraft()),
       label = (category) => topics.find((topic) => topic.category === category)?.title || category
     const list = snapshot.catalog.articles
       .filter(
@@ -783,7 +790,11 @@ export function createWorkspace(root, options = {}) {
     $("delete-article").hidden = !article?.published && !article?.draftOf
     $("delete-article").textContent = article?.draftOf ? "删除已发布文章" : "删除文章"
     if (!article) publishedDeletion = null
-    $("unpublish").hidden = !article?.published && !article?.draftOf
+    const publicSource = !!(article?.published || article?.draftOf)
+    $("unpublish").hidden = !publicSource
+    $("save-private").hidden = !publicSource
+    $("private-article").parentElement.hidden = publicSource
+    $("private-article").checked = defaultPrivate(article)
     $("publication-state").textContent = article?.published
       ? "已发布"
       : article?.draftOf
@@ -819,6 +830,7 @@ export function createWorkspace(root, options = {}) {
       $("body").setSelectionRange(continuation.selection.start, continuation.selection.end)
       $("body").scrollTop = continuation.scrollTop
     }
+    updateVisibility()
     updateState()
     preview()
     articleVersions.reset()
@@ -894,6 +906,7 @@ export function createWorkspace(root, options = {}) {
       $("delete-draft").textContent = "删除本地草稿"
       $("delete-article").hidden = true
       $("unpublish").hidden = true
+      $("save-private").hidden = true
     }
     // Never swap a restored edit's baseline for the freshly read remote version.
     current = restored.article
@@ -915,6 +928,7 @@ export function createWorkspace(root, options = {}) {
       else input.value = restored.form[key]
     }
     history.reset($("body").value)
+    updateVisibility()
     updateState()
     preview()
     message(
@@ -927,6 +941,12 @@ export function createWorkspace(root, options = {}) {
   function sourceText() {
     return editorSourceText(raw, $("body").value)
   }
+  function updateVisibility() {
+    const privateArticle = $("private-article").checked
+    $("save").textContent = privateArticle ? "保存私密文章" : "发布"
+    $("featured").parentElement.classList.toggle("unavailable", privateArticle)
+  }
+  listen($("private-article"), "input", updateVisibility)
   function updateState() {
     $("save-state").textContent = !current || articleDirty() ? "未保存" : "已保存"
     $("word-count").textContent = `${Array.from($("body").value).length.toLocaleString()} 字符`
@@ -1020,8 +1040,10 @@ export function createWorkspace(root, options = {}) {
       renderTrash()
       return action(refreshTrash, { label: "正在读取回收站…" })
     }
-    if (mode !== "settings") setScope(scope)
-    else {
+    if (mode !== "settings") {
+      if (!$("editor-form").hidden) renderCategories($("category").value)
+      setScope(scope)
+    } else {
       $("tab-articles").setAttribute("aria-current", "false")
       $("tab-drafts").setAttribute("aria-current", "false")
       $("tab-private").setAttribute("aria-current", "false")
@@ -1252,11 +1274,14 @@ export function createWorkspace(root, options = {}) {
   $("reload-trash").onclick = () => action(refreshTrash, { label: "正在读取回收站…" })
   $("search").oninput = renderList
   function newArticle() {
-    if (!client?.personalReady || busy || !mayLeaveArticle()) return false
+    if (!client?.personalReady || (busy && !savingSettings) || !mayLeaveArticle()) return false
     closeEditor(true)
     showMode("articles")
     openedSha = null
     showEditor(null, "")
+    // Typing is independent of a pending layout write. Keep submit controls
+    // locked until that action settles so the two writes cannot race.
+    if (savingSettings) lock(true, true)
     $("title").focus()
     return true
   }
@@ -1434,8 +1459,23 @@ export function createWorkspace(root, options = {}) {
   $("editor-form").onsubmit = (event) => {
     event.preventDefault()
     if (busy) return
-    const draft = event.submitter?.id === "save-draft"
-    const published = !draft && event.submitter?.id !== "save-private"
+    const submit = event.submitter?.id
+    if (!["save-draft", "save-private", "save"].includes(submit)) return
+    const draft = submit === "save-draft"
+    const privateArticle = submit === "save-private" || $("private-article").checked
+    const published = submit === "save" && !privateArticle
+    const kind = published
+      ? "article"
+      : draft
+        ? "draft"
+        : current?.published || current?.draftOf
+          ? "unpublish"
+          : "private"
+    if (
+      kind === "unpublish" &&
+      !confirm("将当前修改存为私密并撤下公开文章？已公开的 Git 历史和图片链接无法自动收回。")
+    )
+      return
     if (!published) {
       if (!$("title").value.trim()) $("title").value = "未命名文章"
       if (!$("category").value) {
@@ -1458,14 +1498,16 @@ export function createWorkspace(root, options = {}) {
         .map((tag) => tag.trim())
         .filter(Boolean),
       published,
-      ...(draft ? { draft: true } : { draft: false }),
+      draft,
       attachments: editorAttachments(),
-      featured: $("featured").checked,
+      featured: !privateArticle && $("featured").checked,
       modified:
         !current || sourceText() !== raw
           ? date()
           : current.modified || current.created || current.date,
     }
+    if (draft && privateArticle) edited.privateOnSave = true
+    else delete edited.privateOnSave
     const submitted = {
       form: readForm(),
       text: sourceText(),
@@ -1495,11 +1537,7 @@ export function createWorkspace(root, options = {}) {
     persistRecovery()
     action(
       async () => {
-        if (published) {
-          delete edited.draftOf
-          delete edited.draftBaseline
-        }
-        message(published ? "正在发布文章…" : "正在保存草稿…")
+        message(published ? "正在发布文章…" : draft ? "正在保存草稿…" : "正在保存私密文章…")
         let nextId = edited.id
         let result
         if (draft && submitted.opened?.published) {
@@ -1553,21 +1591,23 @@ export function createWorkspace(root, options = {}) {
         persistRecovery()
         const sync = await reportSaved(
           {
-            kind: published ? "article" : "draft",
-            scope: !published ? "private" : "published",
+            kind,
+            scope: published || kind === "unpublish" ? "published" : "private",
             articleId: nextId,
           },
           result,
         )
         const retained = articleDirty() ? "当前后续修改尚未保存。" : ""
         message(
-          !published
-            ? `${draft ? "草稿" : "私密原文"}已保存。${retained}`
-            : sync.status === "synchronized"
-              ? `文章已上线。${retained}`
-              : sync.status === "pending"
-                ? `原文已保存，正在后台发布，可关闭网页。${retained}`
-                : `已保存，正在部署。${retained}`,
+          kind === "unpublish"
+            ? "已保存撤下操作，等待同步。"
+            : !published
+              ? `${draft ? "草稿" : "私密原文"}已保存。${retained}`
+              : sync.status === "synchronized"
+                ? `文章已上线。${retained}`
+                : sync.status === "pending"
+                  ? `原文已保存，正在后台发布，可关闭网页。${retained}`
+                  : `已保存，正在部署。${retained}`,
           false,
           sync.status === "static"
             ? "https://github.com/LeiGuo0812/howard-notes/actions"
@@ -1576,7 +1616,7 @@ export function createWorkspace(root, options = {}) {
       },
       {
         editable: true,
-        completion: { kind: published ? "article" : "draft", articleId: edited.id },
+        completion: { kind, articleId: edited.id },
       },
     )
   }
@@ -1789,6 +1829,7 @@ export function createWorkspace(root, options = {}) {
     if (current && (current.id === id || current.draftOf === id)) {
       $("workspace").hidden = false
       $("settings-workspace").hidden = true
+      renderCategories($("category").value)
       setScope(
         current.published ? "published" : current.draft || current.draftOf ? "draft" : "private",
       )
@@ -1831,6 +1872,7 @@ export function createWorkspace(root, options = {}) {
     newArticle,
     dirty,
     isBusy: () => busy,
+    isSavingSettings: () => savingSettings,
     canClose,
     closeEditor: () => !busy && closeEditor(),
     logout: () => (!busy || connecting) && logout(),
