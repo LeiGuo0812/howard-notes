@@ -30,7 +30,10 @@ const escapeAttribute = (value) =>
     .replaceAll('"', "&quot;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
+const adminStyle = await fs.readFile("admin/admin.css")
+const styleVersion = createHash("sha256").update(adminStyle).digest("hex").slice(0, 16)
 const preparedHtml = template
+  .replace('href="admin.css"', 'href="admin.css?v=' + styleVersion + '"')
   .replace("__SITE_PALETTE__", siteDesign(settings).palette)
   .replace("__SITE_BRAND_NAME__", () => escapeAttribute(settings.brand.name))
   .replace("__SITE_BRAND_MARK__", () => escapeAttribute(settings.brand.mark))
@@ -85,7 +88,7 @@ const adminHtml = htmlWithEntry.replace("__ADMIN_VERSION__", version)
 await Promise.all([
   fs.writeFile("public/runtime-config.json", JSON.stringify(runtimeConfig)),
   fs.writeFile("public/admin/index.html", adminHtml),
-  fs.copyFile("admin/admin.css", "public/admin/admin.css"),
+  fs.writeFile("public/admin/admin.css", adminStyle),
   fs.copyFile("admin/backup-manager.css", "public/admin/backup-manager.css"),
   fs.copyFile("styles/frosted-glass.css", "public/admin/frosted-glass.css"),
   fs.copyFile("admin/auth-config.json", "public/admin/auth-config.json"),

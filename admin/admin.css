@@ -473,29 +473,6 @@ li {
   }
 }
 @media (max-width: 700px) {
-  .topbar {
-    padding: 16px;
-  }
-  .brand span {
-    font-size: 12px;
-  }
-  .account {
-    font-size: 11px;
-  }
-  .workspace {
-    display: block;
-  }
-  .article-sidebar {
-    position: static;
-    height: auto;
-    max-height: 340px;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-  }
-  .article-list {
-    max-height: 140px;
-    overflow: auto;
-  }
   .fields {
     grid-template-columns: 1fr;
   }
@@ -1169,34 +1146,89 @@ li {
     padding: 18px;
   }
 }
-@media (max-width: 800px) {
+#back-to-list,
+#resume-edit {
+  display: none;
+}
+@media (max-width: 480px) {
+  .brand span {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+}
+@media (max-width: 800px), (max-width: 1024px) and (max-height: 500px) {
+  /* The library, unlike the editor, uses only one scroll surface. Allow
+     normal page scrolling if the viewport is too short for even one row. */
+  body:has(.workspace:not([hidden], [data-mobile-view="editor"])) {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  main:has(.workspace:not([hidden], [data-mobile-view="editor"])) {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
   .topbar {
-    margin: 10px 12px 0;
-    top: 10px;
-    padding: 12px 15px;
-    gap: 10px;
-    flex-wrap: wrap;
-    --frost-radius: 20px;
+    flex: none;
+    min-height: 0;
+    margin: 8px 8px 0;
+    top: 8px;
+    padding: 6px 9px;
+    gap: 8px;
+    --frost-radius: 16px;
   }
   .brand {
-    gap: 9px;
+    font-size: 23px;
+    gap: 6px;
+  }
+  .brand span {
+    font-size: 12px;
   }
   .account {
     margin-left: auto;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .theme-control {
+    flex-basis: 36px;
+    width: 36px;
+    height: 36px;
+    padding: 7px;
   }
   #account {
-    max-width: 80px;
+    max-width: 110px;
   }
   .account > button:not(.theme-control) {
-    padding: 7px 10px;
+    flex: none;
+    min-height: 36px;
+    padding: 5px 8px;
     font-size: 12px;
   }
   .admin-tabs {
-    max-width: calc(100% - 32px);
-    margin: 18px 16px 0;
+    flex: none;
+    width: calc(100% - 16px);
+    max-width: none;
+    margin: 8px 8px 0;
+    padding: 3px;
+    gap: 1px;
+    border-radius: 13px;
   }
   .admin-tabs button {
-    padding-inline: 17px;
+    flex: 1 0 auto;
+    min-height: 36px;
+    padding: 5px 3px;
+    font-size: clamp(12px, 3.6vw, 14px);
+  }
+  .admin-tabs button:focus-visible,
+  .article-item:focus-visible {
+    outline-offset: -2px;
   }
   .login-panel {
     width: calc(100% - 32px);
@@ -1206,18 +1238,127 @@ li {
   }
   .workspace {
     display: block;
-    width: calc(100% - 32px);
-    margin-top: 18px;
+    width: calc(100% - 16px);
+    margin: 8px auto;
+  }
+  .workspace:not([data-mobile-view="editor"]) {
+    display: flex;
+    flex: 1;
+    min-height: 172px;
+  }
+  .workspace:not([data-mobile-view="editor"]) .editor-panel,
+  .workspace[data-mobile-view="editor"] .article-sidebar {
+    display: none;
+  }
+  .workspace[data-mobile-view="list"] #resume-edit {
+    display: block;
+    grid-column: 3;
+    grid-row: 1;
   }
   .article-sidebar {
     position: static;
-    max-height: 290px;
+    display: grid;
+    flex: 1;
+    min-width: 0;
     height: auto;
-    margin-bottom: 18px;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    align-items: center;
+    gap: 6px;
+    overflow: hidden;
+    padding: 9px 10px 6px;
+    --frost-radius: 17px;
+  }
+  .article-sidebar .list-heading {
+    display: contents;
+  }
+  #list-title {
+    grid-area: 1 / 1;
+    padding-left: 3px;
+  }
+  #article-count {
+    grid-area: 1 / 2;
+    margin: 0;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+  }
+  #new-article {
+    grid-area: 1 / 4;
+    padding-inline: 14px;
+  }
+  .article-sidebar label[for="search"] {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  #search {
+    grid-area: 2 / 1 / 3 / -1;
+    min-width: 0;
+    margin: 0;
+    padding: 6px 10px;
+    font-size: 16px;
+    line-height: 1.4;
+    border-radius: 10px;
+  }
+  #search::placeholder {
+    font-size: 13px;
+    color: var(--muted);
+    opacity: 1;
   }
   .article-list {
-    max-height: 110px;
-    overflow: auto;
+    grid-area: 3 / 1 / 4 / -1;
+    align-self: stretch;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+  .article-item {
+    flex: none;
+    border-radius: 0;
+    padding: 8px 6px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  .article-item[aria-current="true"] {
+    border-radius: 8px;
+  }
+  .article-item span {
+    margin-top: 2px;
+  }
+  .list-heading h2,
+  .editor-toolbar h2 {
+    font-size: 16px;
+  }
+  .list-heading button,
+  .editor-toolbar button,
+  .trash-item button,
+  .writing-controls button {
+    min-height: 36px;
+    padding: 5px 8px;
+    font-size: 12px;
+    border-radius: 9px;
+  }
+  #editor-form .editor-toolbar {
+    flex-flow: row wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px 12px;
+    margin-bottom: 12px;
+  }
+  #editor-form .editor-toolbar > div {
+    flex-basis: 100%;
+    gap: 5px;
+  }
+  #editor-form #save {
+    min-inline-size: 66px;
+  }
+  #back-to-list {
+    display: inline-flex;
+    align-items: center;
+    color: var(--accent);
+    padding-left: 4px;
   }
   .settings-grid {
     display: flex;
@@ -1258,12 +1399,30 @@ li {
     border-left: 0;
     border-top: 1px solid var(--line);
   }
+  #title {
+    font-size: 18px;
+    padding-block: 5px;
+    margin-bottom: 10px;
+  }
+  .article-options {
+    margin: 10px 0;
+  }
   .writing-controls {
     align-items: flex-start;
     flex-wrap: wrap;
+    margin: 12px 0 8px;
+    gap: 6px;
+  }
+  .writing-controls > div {
+    gap: 6px;
+  }
+  .view-switch button {
+    padding-inline: 7px;
+    font-size: 12px;
   }
   .format-toolbar {
     position: static;
+    padding: 6px;
   }
   .format-toolbar button {
     min-height: 34px;
@@ -1278,13 +1437,13 @@ li {
     width: 100%;
   }
   .settings-workspace {
-    padding-inline: 16px;
+    padding: 10px 12px 24px;
   }
   .settings-fields {
     padding: 20px 16px;
   }
   .editor-panel {
-    padding: 12px 0 24px;
+    padding: 4px 0 24px;
   }
   .setting-row {
     gap: 5px;
@@ -1349,8 +1508,34 @@ li {
   gap: 8px;
   flex-shrink: 0;
 }
+@media (min-width: 560px) and (max-width: 1024px) and (max-height: 500px) {
+  .article-sidebar {
+    grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  #search {
+    grid-area: 1 / 3;
+    margin: 0;
+  }
+  .workspace[data-mobile-view="list"] #resume-edit {
+    grid-column: 4;
+  }
+  #new-article {
+    grid-column: 5;
+  }
+  .article-list {
+    grid-row: 2;
+  }
+}
 @media (max-width: 600px) {
+  .trash-workspace {
+    margin: 8px;
+    padding: 12px;
+    --frost-radius: 16px;
+  }
   .trash-item {
+    gap: 10px;
+    padding-block: 10px;
     align-items: flex-start;
     flex-direction: column;
   }

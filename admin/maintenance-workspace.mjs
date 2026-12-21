@@ -618,11 +618,12 @@ export async function createMaintenanceWorkspace({
   )
   container.addEventListener("click", (event) => {
     const control = event.target.closest(
-      "#tab-articles,#tab-private,#tab-drafts,#tab-trash,#tab-settings,#new-article",
+      "#tab-articles,#tab-private,#tab-drafts,#tab-trash,#tab-settings,#new-article,#back-to-list,#resume-edit",
     )
     if (!control) return
     queueMicrotask(() => {
-      if (control.id === "new-article" && !container.querySelector("#editor-form").hidden)
+      if (control.id === "resume-edit") activeAction = workspace.currentArticle() ? "edit" : "new"
+      else if (control.id === "new-article" && !container.querySelector("#editor-form").hidden)
         activeAction = "new"
       else {
         const selected = container.querySelector('.admin-tabs [aria-current="page"]')

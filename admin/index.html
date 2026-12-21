@@ -8,7 +8,10 @@
 >
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,interactive-widget=resizes-content"
+    />
     <meta name="robots" content="noindex,nofollow" />
     <meta name="referrer" content="no-referrer" />
     <meta name="howard-admin-version" content="__ADMIN_VERSION__" />
@@ -65,17 +68,30 @@
         <aside class="article-sidebar frosted-panel" data-spotlight>
           <div class="list-heading">
             <h2 id="list-title">文章</h2>
+            <button id="resume-edit" type="button">继续编辑</button>
             <button id="new-article" class="primary">新建</button>
           </div>
           <label for="search">搜索</label
-          ><input id="search" type="search" placeholder="标题、专题、标签" />
-          <p id="article-count" class="small"></p>
+          ><input id="search" type="search" placeholder="搜索标题、专题或标签" />
+          <p id="article-count" class="small" aria-live="polite"></p>
           <div id="article-list" class="article-list"></div>
         </aside>
         <section class="editor-panel">
           <div id="empty" class="empty"><h2>选择文章</h2></div>
           <form id="editor-form" hidden>
             <div class="editor-toolbar">
+              <button id="back-to-list" type="button">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M10 3 5 8l5 5"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                返回列表
+              </button>
               <h2 id="editor-heading">编辑文章</h2>
               <div>
                 <span id="save-state" class="small" role="status">已保存</span

@@ -1,4 +1,5 @@
 import fs from "node:fs/promises"
+import { createHash } from "node:crypto"
 import path from "node:path"
 import { fromHtml } from "hast-util-from-html"
 import { visit } from "unist-util-visit"
@@ -221,7 +222,16 @@ if (
 )
   failures.push("Expected a compact article catalog and a single visible first page")
 const adminMarkup = await fs.readFile("public/admin/index.html", "utf8")
+const adminStyleHash = createHash("sha256")
+  .update(await fs.readFile("public/admin/admin.css"))
+  .digest("hex")
+  .slice(0, 16)
+if (!adminMarkup.includes('href="admin.css?v=' + adminStyleHash + '"'))
+  failures.push("Standalone editor stylesheet does not match its version")
 for (const id of [
+  "article-list",
+  "back-to-list",
+  "resume-edit",
   "category",
   "create-topic",
   "article-topic-name",
@@ -229,7 +239,7 @@ for (const id of [
   "cancel-topic",
 ]) {
   if (![adminMarkup, workspaceTemplate].every((markup) => markup.includes('id="' + id + '"')))
-    failures.push("Missing inline article topic control: " + id)
+    failures.push("Missing shared article control: " + id)
 }
 for (const group of ["home", "appearance", "content", "maintenance"])
   if (

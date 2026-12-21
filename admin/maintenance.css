@@ -194,6 +194,7 @@
 :host(.is-fullscreen) #preview {
   height: max(400px, calc(100dvh - 340px));
 }
+:host([data-mode="inline"]) #back-to-list,
 :host([data-mode="inline"]) .article-sidebar,
 :host([data-mode="inline"]) .admin-tabs {
   display: none;
@@ -209,18 +210,31 @@
   margin: 0;
   max-width: none;
 }
-@media (max-width: 800px) {
+@media (max-width: 800px), (max-width: 1024px) and (max-height: 500px) {
+  :host(.is-panel) .workspace-body:has(.workspace:not([hidden], [data-mobile-view="editor"])) {
+    height: 100%;
+    padding: 0;
+  }
   .article-sidebar {
     position: static;
-    max-height: 290px;
+    max-height: none;
   }
   .maintenance-heading {
-    padding: 12px;
+    flex: none;
+    padding: 6px 9px;
+    gap: 6px;
+  }
+  .maintenance-heading .maintenance-window-button {
+    width: 36px;
+    height: 36px;
+  }
+  .admin-tabs {
+    margin: 8px 8px 0;
   }
   .workspace,
   :host([data-mode="inline"]) .workspace,
   .settings-workspace {
-    padding: 12px;
+    padding: 8px;
   }
   .settings-fields {
     padding: 16px 12px;

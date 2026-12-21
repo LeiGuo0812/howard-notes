@@ -615,25 +615,46 @@ export function createWorkspace(root, options = {}) {
       confirmTopic()
     }
   })
+  // Mobile uses one pane at a time. Keep the form mounted when browsing so
+  // returning to the list never discards unsaved text or a new article.
+  let listOffset = 0
+  function mobilePane(view) {
+    const workspace = $("workspace")
+    const list = $("article-list")
+    if (workspace.dataset.mobileView === view) return
+    if (list.clientHeight) listOffset = list.scrollTop
+    if (view) workspace.dataset.mobileView = view
+    else delete workspace.dataset.mobileView
+    if (
+      !window.matchMedia("(max-width: 800px), (max-width: 1024px) and (max-height: 500px)").matches
+    )
+      return
+    const host = root.getRootNode().host
+    if (host?.dataset.mode !== "inline") {
+      const scroller = host || document.scrollingElement
+      scroller.scrollTop = 0
+    }
+    if (view !== "editor") list.scrollTop = listOffset
+  }
   function renderList() {
     const query = $("search").value.trim().toLocaleLowerCase()
     const topics = editorTopics(snapshot, settings.topicDraft()),
       label = (category) => topics.find((topic) => topic.category === category)?.title || category
-    const list = snapshot.catalog.articles
-      .filter(
-        (article) =>
-          (articleScope === "published"
-            ? article.published
-            : articleScope === "private"
-              ? !article.published && !article.draft && !article.draftOf
-              : !article.published && (article.draft || article.draftOf)) &&
-          [article.title, label(article.category), ...(article.tags || [])]
-            .join(" ")
-            .toLocaleLowerCase()
-            .includes(query),
+    const scoped = snapshot.catalog.articles.filter((article) =>
+      articleScope === "published"
+        ? article.published
+        : articleScope === "private"
+          ? !article.published && !article.draft && !article.draftOf
+          : !article.published && (article.draft || article.draftOf),
+    )
+    const list = scoped
+      .filter((article) =>
+        [article.title, label(article.category), ...(article.tags || [])]
+          .join(" ")
+          .toLocaleLowerCase()
+          .includes(query),
       )
       .sort((a, b) => a.title.localeCompare(b.title, "zh-CN"))
-    $("article-count").textContent = `${list.length} / ${snapshot.catalog.articles.length} 篇`
     $("article-list").replaceChildren()
     for (const article of list) {
       const button = document.createElement("button")
@@ -660,7 +681,9 @@ export function createWorkspace(root, options = {}) {
             (row) => row.kind === "article" && row.editorId.startsWith("article:"),
           )
         : []
+    const matchesTitle = (title) => (title || "未命名文章").toLocaleLowerCase().includes(query)
     for (const entry of cloud) {
+      if (!matchesTitle(entry.title)) continue
       const button = document.createElement("button")
       button.type = "button"
       button.className = "article-item cloud-recovery"
@@ -690,6 +713,7 @@ export function createWorkspace(root, options = {}) {
           )
         : []
     for (const entry of local) {
+      if (!matchesTitle(entry.form.title)) continue
       const button = document.createElement("button")
       button.type = "button"
       button.className = "article-item local-recovery"
@@ -704,7 +728,10 @@ export function createWorkspace(root, options = {}) {
       }
       $("article-list").append(button)
     }
-    if (!list.length && !local.length && !cloud.length) {
+    const total = scoped.length + cloud.length + local.length
+    const matches = $("article-list").childElementCount
+    $("article-count").textContent = query ? `${matches} / ${total} 篇` : `${total} 篇`
+    if (!matches) {
       const empty = document.createElement("p")
       empty.className = "small list-empty"
       empty.textContent = query
@@ -861,6 +888,7 @@ export function createWorkspace(root, options = {}) {
     raw = text
     $("empty").hidden = true
     $("editor-form").hidden = false
+    if (!continuation || !$("workspace").dataset.mobileView) mobilePane("editor")
     $("editor-heading").textContent = article
       ? article.published
         ? "编辑文章"
@@ -1077,6 +1105,11 @@ export function createWorkspace(root, options = {}) {
       return false
     }
   }
+  function setFocusMode(enabled) {
+    root.classList.toggle("focus-editor", enabled)
+    $("focus-mode").setAttribute("aria-pressed", String(enabled))
+    $("focus-mode").textContent = enabled ? "退出专注" : "专注"
+  }
   function closeEditor(discard = false) {
     tagSuggestions.hide()
     if (discard) {
@@ -1093,10 +1126,15 @@ export function createWorkspace(root, options = {}) {
     $("editor-form").hidden = true
     $("empty").hidden = false
     $("status").hidden = true
-    root.classList.remove("focus-editor")
+    setFocusMode(false)
     if (snapshot) renderList()
+    mobilePane()
   }
   function setScope(scope) {
+    if (articleScope !== scope) {
+      listOffset = 0
+      $("article-list").scrollTop = 0
+    }
     articleScope = scope
     $("list-title").textContent =
       scope === "draft" ? "草稿箱" : scope === "private" ? "私密文库" : "文章"
@@ -1128,15 +1166,14 @@ export function createWorkspace(root, options = {}) {
     if (mode !== "settings") {
       if (!$("editor-form").hidden) renderCategories($("category").value)
       setScope(scope)
+      if (!$("editor-form").hidden) mobilePane("list")
     } else {
       $("tab-articles").setAttribute("aria-current", "false")
       $("tab-drafts").setAttribute("aria-current", "false")
       $("tab-private").setAttribute("aria-current", "false")
     }
     $("tab-settings").setAttribute("aria-current", mode === "settings" ? "page" : "false")
-    root.classList.remove("focus-editor")
-    $("focus-mode").setAttribute("aria-pressed", "false")
-    $("focus-mode").textContent = "专注"
+    setFocusMode(false)
   }
   function cancelLibraryPreparation() {
     libraryPromise = null
@@ -1358,7 +1395,21 @@ export function createWorkspace(root, options = {}) {
   $("tab-settings").onclick = () => selectMode("settings")
   $("tab-trash").onclick = () => selectMode("trash")
   $("reload-trash").onclick = () => action(refreshTrash, { label: "正在读取回收站…" })
-  $("search").oninput = renderList
+  $("search").oninput = () => {
+    listOffset = 0
+    $("article-list").scrollTop = 0
+    renderList()
+  }
+  $("back-to-list").onclick = () => {
+    tagSuggestions.hide()
+    setFocusMode(false)
+    mobilePane("list")
+    $("resume-edit").focus({ preventScroll: true })
+  }
+  $("resume-edit").onclick = () => {
+    mobilePane("editor")
+    $("back-to-list").focus({ preventScroll: true })
+  }
   function newArticle() {
     if (!client?.personalReady || (busy && !savingSettings) || !mayLeaveArticle()) return false
     closeEditor(true)
@@ -1396,11 +1447,7 @@ export function createWorkspace(root, options = {}) {
       preview()
     }
   }
-  $("focus-mode").onclick = () => {
-    const enabled = root.classList.toggle("focus-editor")
-    $("focus-mode").setAttribute("aria-pressed", String(enabled))
-    $("focus-mode").textContent = enabled ? "退出专注" : "专注"
-  }
+  $("focus-mode").onclick = () => setFocusMode(!root.classList.contains("focus-editor"))
   for (const button of root.querySelectorAll("[data-format]"))
     button.onclick = () => format(button.dataset.format)
   $("heading-format").onchange = () => {
@@ -1465,7 +1512,8 @@ export function createWorkspace(root, options = {}) {
       event.preventDefault()
       if (!busy) {
         if (!$("settings-workspace").hidden) $("site-form").requestSubmit()
-        else if (!$("editor-form").hidden) $("editor-form").requestSubmit($("save-draft"))
+        else if ($("editor-form").getClientRects().length)
+          $("editor-form").requestSubmit($("save-draft"))
       }
     }
   })
@@ -1916,6 +1964,7 @@ export function createWorkspace(root, options = {}) {
     }
     if (current && (current.id === id || current.draftOf === id)) {
       $("workspace").hidden = false
+      mobilePane("editor")
       $("settings-workspace").hidden = true
       renderCategories($("category").value)
       setScope(

@@ -320,9 +320,22 @@
   #private-notes-app .private-reading-actions {
     padding-right: 54px;
   }
-  .blog-nav:has([data-private-nav]:not([hidden])) a {
-    white-space: nowrap;
-    padding-inline: 6px;
+  .blog-nav:has([data-private-nav]:not([hidden])) {
+    flex-wrap: wrap;
+    a {
+      white-space: nowrap;
+      padding-inline: 6px;
+    }
+    @media (max-width: 400px) {
+      gap: 2px;
+      a {
+        font-size: 12px;
+        padding-inline: 2px;
+      }
+      .maintenance-status {
+        padding-inline: 3px;
+      }
+    }
   }
 }
 @media (max-width: 800px) {

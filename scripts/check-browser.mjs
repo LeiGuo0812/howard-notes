@@ -80,7 +80,10 @@ try {
     await input.waitFor({ state: "hidden" })
     const links = p.locator('a.internal[href*="/notes/note-"]')
     if (!(await links.count())) await p.goto(new URL("notes/", site).href)
-    const article = await links.first().evaluate((el) => el.href)
+    // A retained SVG graph link exposes SVGAnimatedString instead of an HTML href.
+    const article = await links
+      .first()
+      .evaluate((el) => new URL(el.getAttribute("href"), document.baseURI).href)
     count = 0
     await p.goto(article, { waitUntil: "load" })
     const button = p.locator(".global-graph-icon")
