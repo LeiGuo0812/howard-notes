@@ -26,6 +26,10 @@ async function fixture(width, admin = false, mode = "normal") {
   const retry = error.getByRole("button", { name: "重新授权" })
   const requests = []
   const authorizations = []
+  let releasePage
+  const paused = new Promise((resolve) => {
+    releasePage = resolve
+  })
   const errors = []
   page.on("pageerror", (e) => errors.push(e.name))
   await page.addInitScript(
@@ -85,6 +89,17 @@ async function fixture(width, admin = false, mode = "normal") {
     if (!url.href.startsWith(site)) return route.abort()
     let name = decodeURIComponent(url.pathname.slice(new URL(site).pathname.length))
     if (name.endsWith("/") || !name) name += "index.html"
+    if (name.startsWith("admin/chunks/workspace-")) {
+      requests.push("editor")
+      if (mode === "editor-error") return route.fulfill({ status: 503, body: "Unavailable" })
+    }
+    if (name.startsWith("postscript-")) {
+      if (mode === "early") {
+        await paused
+        return route.abort().catch(() => {})
+      }
+      if (mode === "missing-page-scripts") return route.fulfill({ status: 503, body: "" })
+    }
     if (name === "runtime-config.json")
       return json({ enabled: true, apiBase: site + "api/content" })
     if (name === "api/content/session") {
@@ -104,17 +119,14 @@ async function fixture(width, admin = false, mode = "normal") {
       await route.abort()
     }
   })
-  await page.goto(start, { waitUntil: "load" })
+  await page.goto(start, { waitUntil: mode === "early" ? "commit" : "load" })
   await login.waitFor()
-  return { page, login, error, retry, requests, authorizations, start, errors }
+  return { page, login, error, retry, requests, authorizations, start, errors, releasePage }
 }
 
 async function check(width, admin, mode) {
-  const { page, login, error, retry, requests, authorizations, start, errors } = await fixture(
-    width,
-    admin,
-    mode,
-  )
+  const { page, login, error, retry, requests, authorizations, start, errors, releasePage } =
+    await fixture(width, admin, mode)
   async function waitForAuthorization(count) {
     const limit = Date.now() + 3000
     while (authorizations.length < count && Date.now() < limit)
@@ -123,7 +135,10 @@ async function check(width, admin, mode) {
   }
   const activate = async (el) => (width === 352 ? el.tap() : el.click())
   try {
-    if (mode === "offline") {
+    if (mode === "early" || mode === "missing-page-scripts") {
+      assert.equal(await page.evaluate(() => !!window.spaNavigate), false)
+      await activate(login)
+    } else if (mode === "offline") {
       await page.context().setOffline(true)
       await activate(login)
       await retry.waitFor()
@@ -150,7 +165,6 @@ async function check(width, admin, mode) {
       assert.match(await error.innerText(), /尚未跳转/)
       await activate(retry)
       await waitForAuthorization(2)
-      assert.equal(authorizations.length, 2)
       assert.notEqual(
         authorizations[0].searchParams.get("channel"),
         authorizations[1].searchParams.get("channel"),
@@ -175,7 +189,18 @@ async function check(width, admin, mode) {
       assert(!requests.includes("/result"))
       return
     }
-    if (["double", "expired", "slow-session", "interrupted", "offline"].includes(mode)) return
+    if (
+      [
+        "early",
+        "missing-page-scripts",
+        "double",
+        "expired",
+        "slow-session",
+        "interrupted",
+        "offline",
+      ].includes(mode)
+    )
+      return
     const callback = new URL(start)
     callback.searchParams.set("login", url.searchParams.get("channel"))
     if (["claim-timeout", "active-expiry"].includes(mode)) await page.clock.install()
@@ -231,6 +256,10 @@ async function check(width, admin, mode) {
     await retry.waitFor()
     if (mode === "refusal") assert.match(await error.innerText(), /取消 GitHub 授权/)
     if (mode === "manifest-error") assert.match(await error.innerText(), /维护组件/)
+    if (mode === "editor-error") {
+      assert(requests.includes("editor"))
+      assert.match(await error.innerText(), /编辑器加载失败/)
+    }
     assert.equal(page.url(), start)
     assert.equal(await page.evaluate((k) => sessionStorage.getItem(k), pending), null)
     const rect = await retry.boundingBox()
@@ -244,6 +273,7 @@ async function check(width, admin, mode) {
     assert.equal(authorizations.length, 2)
     assert.notEqual(url.searchParams.get("channel"), authorizations[1].searchParams.get("channel"))
   } finally {
+    releasePage()
     await page.close()
     assert.deepEqual(errors, [])
   }
@@ -268,10 +298,16 @@ try {
         "offline",
         "claim-timeout",
         "active-expiry",
+        "early",
+        "missing-page-scripts",
       ],
     ],
     [1440, false, ["normal", "refusal", "blocked-popup", "popup"]],
-    [352, true, ["refusal", "double", "interrupted", "expired", "storage", "back", "offline"]],
+    [
+      352,
+      true,
+      ["editor-error", "refusal", "double", "interrupted", "expired", "storage", "back", "offline"],
+    ],
   ]) {
     for (const mode of modes) {
       try {

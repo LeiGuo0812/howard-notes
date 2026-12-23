@@ -154,6 +154,7 @@ export function createLoginFlow({ siteBase, connect, preservePage, mainSite = fa
   }
   const login = () => run("login")
   function resume() {
+    if (active) return
     if (hasPendingLogin()) return run("callback")
     if (mainSite && readIntent()?.url === location.href) {
       clearIntent()

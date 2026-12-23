@@ -6,7 +6,6 @@ import { setupTimeline } from "./timeline"
 import { setupPageScrollControls } from "./scroll-controls"
 import { mountPagination } from "../../../scripts/lib/pagination.mjs"
 import { mountFrostedSpotlight } from "../../../scripts/lib/frosted-spotlight.mjs"
-import { setupMaintenance } from "../../../admin/maintenance-loader.mjs"
 import { setupMemories } from "../../../admin/memory-loader.mjs"
 import { setupArticleShare } from "../../../admin/article-share-loader.mjs"
 import { syncSitePalette } from "../../../admin/theme.mjs"
@@ -70,7 +69,6 @@ function setupNoteBrowser() {
   window.addCleanup(mountThemeFavicon())
   setupIconHints()
   setupMaintenanceDock()
-  setupMaintenance()
   setupMemories()
   setupArticleShare()
   const hideThumbnail = (image: HTMLImageElement) => {

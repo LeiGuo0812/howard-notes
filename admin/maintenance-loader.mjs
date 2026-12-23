@@ -86,54 +86,65 @@ function warmRuntime(event) {
   if (target) void loadRuntime().catch(() => {})
 }
 export function setupMaintenance() {
-  if (window.parent !== window) return
-  if (!mounted) {
-    mounted = true
-    flow = createLoginFlow({
-      mainSite: true,
-      siteBase,
-      preservePage: () => runtime?.preservePage?.() || !!runtime?.getOwnerAccess(),
-      async connect(credentials, signal) {
-        const received = performance.now()
-        const controller = await loadRuntime()
-        signal.throwIfAborted()
-        const elapsed = Math.ceil(performance.now() - received)
-        await controller.accept(
-          { ...credentials, serverTime: credentials.serverTime + elapsed },
-          signal,
-        )
-      },
-    })
-    document.addEventListener("howard-owner-access-request", (event) => {
-      if (typeof event.detail?.reply === "function")
-        event.detail.reply(
-          runtime?.getOwnerAccess() || (explicitlySignedOut ? { loggedOut: true } : null),
-        )
-    })
-    document.addEventListener("howard-owner-statechange", (event) => {
-      explicitlySignedOut = event.detail?.loggedIn === false
-      if (event.detail?.expired) flow.expired()
-      else if (explicitlySignedOut) flow.reset()
-    })
-    // Document delegation survives Quartz's DOM replacements without duplicate bindings.
-    document.addEventListener("click", (event) => {
-      const target = event.target.closest?.("[data-maintenance-login],[data-maintenance-action]")
-      if (!target || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-      event.preventDefault()
-      const action = target.dataset.maintenanceAction
-      if (!action || action === "reconnect") {
-        void flow.login()
-        return
-      }
-      void invoke((controller) => controller.perform(action), target)
-    })
-    // Pointer intent and keyboard focus warm the shared editor before the click;
-    // credentials stay on demand and data-saving browsers keep the lazy path.
-    document.addEventListener("pointerover", warmRuntime, { passive: true })
-    document.addEventListener("focusin", warmRuntime)
-    document.addEventListener("prenav", () => runtime?.beforeNavigation())
+  if (mounted || window.parent !== window) return
+  mounted = true
+  flow = createLoginFlow({
+    mainSite: true,
+    siteBase,
+    preservePage: () => runtime?.preservePage?.() || !!runtime?.getOwnerAccess(),
+    async connect(credentials, signal) {
+      const received = performance.now()
+      const controller = await loadRuntime()
+      signal.throwIfAborted()
+      const elapsed = Math.ceil(performance.now() - received)
+      await controller.accept(
+        { ...credentials, serverTime: credentials.serverTime + elapsed },
+        signal,
+      )
+    },
+  })
+  document.addEventListener("howard-owner-access-request", (event) => {
+    if (typeof event.detail?.reply === "function")
+      event.detail.reply(
+        runtime?.getOwnerAccess() || (explicitlySignedOut ? { loggedOut: true } : null),
+      )
+  })
+  document.addEventListener("howard-owner-statechange", (event) => {
+    explicitlySignedOut = event.detail?.loggedIn === false
+    if (event.detail?.expired) flow.expired()
+    else if (explicitlySignedOut) flow.reset()
+  })
+  // Document delegation survives Quartz's DOM replacements without duplicate bindings.
+  document.addEventListener("click", (event) => {
+    const target = event.target.closest?.("[data-maintenance-login],[data-maintenance-action]")
+    if (!target || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    const action = target.dataset.maintenanceAction
+    if (!action || action === "reconnect") {
+      void flow.login()
+      return
+    }
+    void invoke((controller) => controller.perform(action), target)
+  })
+  // Pointer intent and keyboard focus warm the shared editor before the click;
+  // credentials stay on demand and data-saving browsers keep the lazy path.
+  document.addEventListener("pointerover", warmRuntime, { passive: true })
+  document.addEventListener("focusin", warmRuntime)
+  document.addEventListener("prenav", () => runtime?.beforeNavigation())
+  // Boot from the parsed page even if unrelated component imports never
+  // finish. Subsequent SPA navigations only reattach the current controls.
+  let started = false
+  function resume() {
+    if (started || !document.querySelector("[data-maintenance-login]")) return
+    started = true
     void flow.resume()
   }
-  flow.attach()
-  runtime?.afterNavigation()
+  document.addEventListener("nav", () => {
+    resume()
+    flow.attach()
+    runtime?.afterNavigation()
+  })
+  if (document.readyState === "loading")
+    document.addEventListener("readystatechange", resume, { once: true })
+  else resume()
 }
