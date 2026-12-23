@@ -1,28 +1,39 @@
 import { restoreSession, rememberSession, clearSession } from "./session.mjs"
-import { signIn, resumeSignIn } from "./auth.mjs"
+import { createLoginFlow } from "./login-flow.mjs"
+import { hasPendingLogin } from "./auth.mjs"
 import { createMaintenanceOpening } from "./maintenance-opening.mjs"
 import { createMaintenanceAssetLoader } from "./maintenance-assets.mjs"
 
-const INTENT_KEY = "howard-maintenance-return"
 const WINDOW_ACTIONS = new Set(["settings", "articles", "new", "drafts", "trash", "private"])
 
 // Session restoration is independent of Markdown, the editor and its catalogue.
 export async function createMaintenance({
   siteBase,
   version,
+  onLogin,
   loadWorkspace = () => import("./maintenance-workspace.mjs"),
   createOpeningView = createMaintenanceOpening,
   createAssetLoader = createMaintenanceAssetLoader,
 }) {
   const base = new URL(siteBase)
-  const configUrl = new URL("admin/auth-config.json", base).href
+  // Older reader bundles load the latest manifest and call login/resume
+  // directly. Use the same flow for these already open pages.
+  let legacyFlow
+  const preservePage = () => !!credentials || !!panel?.hasEdits?.()
+  const legacy = () =>
+    (legacyFlow ||= createLoginFlow({
+      mainSite: true,
+      siteBase: () => base,
+      preservePage,
+      connect: accept,
+    }))
+  const login = onLogin || (() => legacy().login())
   const assets = createAssetLoader({ siteBase: base.href, version })
   let credentials = null,
     deadline = 0,
     panel = null,
     panelPromise = null,
     connectionPromise = null,
-    authenticating = false,
     privateReader = null,
     opening = null,
     openSerial = 0,
@@ -36,7 +47,7 @@ export async function createMaintenance({
     opening?.destroy()
     opening = null
   }
-  function expireSession() {
+  function expireSession(expired = true) {
     cancelOpening()
     clearTimeout(expiryTimer)
     sessionGeneration++
@@ -44,7 +55,7 @@ export async function createMaintenance({
     credentials = null
     deadline = 0
     panel?.expireSession()
-    changed()
+    changed(expired)
   }
   function scheduleExpiry() {
     clearTimeout(expiryTimer)
@@ -77,16 +88,17 @@ export async function createMaintenance({
     privateReader ||= await import("./private-notes.mjs")
     privateReader.setupPrivateNotes({ siteBase: base.href })
   }
-  function changed() {
+  function changed(expired = false) {
     updateControls()
     document.dispatchEvent(
       new CustomEvent("howard-owner-statechange", {
-        detail: { loggedIn: !!credentials },
+        detail: { loggedIn: !!credentials, expired },
       }),
     )
     void setupReader().catch(() => {})
   }
-  async function accept(value) {
+  async function accept(value, signal) {
+    signal?.throwIfAborted()
     if (!value?.token) return
     const generation = ++sessionGeneration
     const receivedAt = performance.now()
@@ -98,10 +110,12 @@ export async function createMaintenance({
         credentials: "omit",
         cache: "no-store",
         redirect: "error",
+        signal: AbortSignal.timeout(12000),
       })
       if (!response.ok) throw new Error("暂时无法读取登录账号，请重试。")
       login = (await response.json()).login
     }
+    signal?.throwIfAborted()
     if (generation !== sessionGeneration) return
     if (!login || !(value.expiresAt > value.serverTime))
       throw new Error("登录状态已过期，请重新登录。")
@@ -123,6 +137,7 @@ export async function createMaintenance({
           const instance = await module.createMaintenanceWorkspace({
             siteBase: base.href,
             version,
+            onLogin: login,
             templatePromise,
             onSession(session, access) {
               // A slow catalogue request must not restore a session that
@@ -175,46 +190,9 @@ export async function createMaintenance({
     if (credentials) await instance.prepare?.(action, onRows)
     return instance
   }
-  async function login(reconnect = false) {
-    if (authenticating) return
-    if (!reconnect && credentials && performance.now() < deadline) return
-    authenticating = true
-    try {
-      if (!credentials) {
-        try {
-          sessionStorage.setItem(
-            INTENT_KEY,
-            JSON.stringify({
-              url: location.href,
-              scroll: window.scrollY,
-              expires: Date.now() + 300000,
-            }),
-          )
-        } catch {
-          /* The login broker reports unavailable required storage. */
-        }
-      }
-      await accept(
-        await signIn({ preservePage: !!credentials, configUrl, returnTo: location.href }),
-      )
-    } finally {
-      authenticating = false
-    }
-  }
   async function resume() {
-    let intent
-    try {
-      intent = JSON.parse(sessionStorage.getItem(INTENT_KEY) || "null")
-    } catch {}
-    try {
-      await accept((await resumeSignIn({ configUrl })) || (await restoreSession(base)))
-      if (credentials && intent?.url === location.href && Number.isFinite(intent.scroll))
-        requestAnimationFrame(() => window.scrollTo({ top: Math.max(0, intent.scroll) }))
-    } finally {
-      try {
-        sessionStorage.removeItem(INTENT_KEY)
-      } catch {}
-    }
+    if (hasPendingLogin()) return legacy().resume()
+    await accept(await restoreSession(base))
   }
   const currentOpening = (serial, token) =>
     serial === openSerial && credentials?.token === token && performance.now() < deadline
@@ -224,9 +202,9 @@ export async function createMaintenance({
     credentials?.token === token &&
     performance.now() < deadline
   async function perform(action) {
-    if (action === "reconnect") return login(true)
+    if (action === "reconnect") return login()
     if (action === "logout") {
-      expireSession()
+      expireSession(false)
       panel?.logout?.()
       void clearSession(base)
       return
@@ -291,6 +269,8 @@ export async function createMaintenance({
   }
   return {
     login,
+    preservePage,
+    accept,
     resume,
     perform,
     getOwnerAccess() {

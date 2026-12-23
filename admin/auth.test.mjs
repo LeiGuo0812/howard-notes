@@ -146,12 +146,7 @@ test("mobile login navigates in the same tab with only a hash challenge, never i
   assert.ok(!url.href.includes(pending.secret))
   assert.ok(!page.store.get(pendingKey).includes("token"))
   assert.equal(page.resultCalls, 0)
-  const prepared = page.calls.find((request) => request.url.endsWith("/prepare"))
-  assert.deepEqual(JSON.parse(prepared.options.body), {
-    channel: pending.channel,
-    challenge: url.searchParams.get("challenge"),
-  })
-  assert.ok(!prepared.options.body.includes(pending.secret))
+  assert.equal(page.calls.length, 0, "same-tab login has no pre-navigation requests")
 })
 test("desktop initial login uses the same tab without popups or device detection and resumes after return", async (t) => {
   const page = browser(t, { popupAllowed: false })
@@ -219,6 +214,7 @@ test("main-site login uses the shared config and resumes with the article query 
   assert.equal(page.store.size, 0)
   assert.equal(page.resultCalls, 1)
   assert.equal(page.calls.filter((request) => request.url === configUrl).length, 2)
+  assert.ok(!page.calls.some(({ url }) => url.endsWith("/prepare")))
 })
 test("main-site reauthentication keeps the current page and proof in memory", async (t) => {
   const page = browser(t)
@@ -433,4 +429,51 @@ test("server-relative validation still rejects expiry, excessive lifetime and ma
     { serverTime: -1 },
   ])
     assert.equal(acceptsResult({ ...credentials, ...change }, channel), false)
+})
+
+test("Back without a callback cannot start polling an unfinished channel", async (t) => {
+  const page = browser(t)
+  await signIn()
+  await assert.rejects(resumeSignIn(), /没有收到/)
+  assert.equal(page.store.size, 0)
+  assert.equal(page.resultCalls, 0)
+  await signIn()
+  const { channel } = JSON.parse(page.store.get(pendingKey))
+  page.location.search = "?login=" + channel
+  assert.equal((await resumeSignIn()).login, "LeiGuo0812")
+})
+test("cancelling a stuck popup removes its listeners and does not claim later results", async (t) => {
+  const page = browser(t)
+  const controller = new AbortController()
+  let polls = 0
+  globalThis.fetch = async (url, options) => {
+    if (String(url).endsWith("/prepare")) return Response.json({ ready: true }, { status: 201 })
+    polls++
+    return new Promise((_, reject) =>
+      options.signal.addEventListener("abort", () => reject(options.signal.reason)),
+    )
+  }
+  const waiting = signIn({ preservePage: true, signal: controller.signal })
+  while (!polls) await new Promise(setImmediate)
+  controller.abort()
+  await assert.rejects(waiting, /停止/)
+  page.window.dispatchEvent(new Event("focus"))
+  assert.equal(polls, 1)
+  assert.equal(page.closed, 1)
+})
+test("an older callback cannot clear the new proof when it finishes late", async (t) => {
+  const page = browser(t)
+  await signIn()
+  const pending = JSON.parse(page.store.get(pendingKey))
+  page.location.search = "?login=" + pending.channel
+  let release
+  globalThis.fetch = () => new Promise((resolve) => (release = resolve))
+  const claim = resumeSignIn()
+  while (!release) await new Promise(setImmediate)
+  await signIn()
+  const newer = page.store.get(pendingKey)
+  release(Response.json(result(pending.channel)))
+  await claim
+  assert.notEqual(JSON.parse(newer).channel, pending.channel)
+  assert.equal(page.store.get(pendingKey), newer)
 })

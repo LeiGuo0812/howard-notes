@@ -6,32 +6,43 @@ export function hasSessionHint() {
     return false
   }
 }
-async function endpoint(siteBase) {
-  try {
-    const response = await fetch(new URL("runtime-config.json", siteBase), { cache: "no-store" })
-    if (!response.ok) return null
-    const config = await response.json()
-    const api = new URL(config.apiBase, siteBase)
-    return config.enabled &&
-      api.origin === location.origin &&
-      api.pathname.replace(/\/$/, "").endsWith("/api/content")
-      ? api.href.replace(/\/$/, "") + "/session"
-      : null
-  } catch {
-    return null
-  }
-}
 async function request(siteBase, options) {
-  const url = await endpoint(siteBase)
-  if (!url) return null
-  const response = await fetch(url, { credentials: "same-origin", cache: "no-store", ...options })
-  if (response.status >= 500) throw new Error("登录状态暂时无法验证。")
-  if (!response.ok) return null
-  return response.json()
+  const signal = options.signal || AbortSignal.timeout(12000)
+  const response = await fetch(new URL("runtime-config.json", siteBase), {
+    cache: "no-store",
+    signal,
+    redirect: "error",
+  })
+  if (!response.ok) throw new Error("无法读取登录配置。")
+  const config = await response.json()
+  const api = new URL(config.apiBase, siteBase)
+  if (
+    !config.enabled ||
+    api.origin !== location.origin ||
+    !api.pathname.replace(/\/$/, "").endsWith("/api/content")
+  )
+    return null
+  const session = await fetch(api.href.replace(/\/$/, "") + "/session", {
+    credentials: "same-origin",
+    cache: "no-store",
+    redirect: "error",
+    ...options,
+    signal,
+  })
+  if (session.status === 401 || session.status === 403) return null
+  if (!session.ok) throw new Error("登录状态暂时无法验证。")
+  return session.json()
 }
-export async function restoreSession(siteBase) {
+export async function restoreSession(siteBase, { signal, reportFailure = false } = {}) {
   try {
-    const result = await request(siteBase, { method: "GET" })
+    const result = await request(siteBase, {
+      method: "GET",
+      signal:
+        signal && AbortSignal.any
+          ? AbortSignal.any([signal, AbortSignal.timeout(12000)])
+          : undefined,
+    })
+    if (signal?.aborted) return null
     if (!result?.token) {
       try {
         localStorage.removeItem(HINT)
@@ -39,6 +50,8 @@ export async function restoreSession(siteBase) {
     }
     return result
   } catch {
+    if (reportFailure && !signal?.aborted)
+      throw new Error("暂时无法恢复登录，请检查网络或重新授权。")
     return null
   }
 }

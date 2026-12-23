@@ -1545,6 +1545,7 @@ button:active:not(:disabled) {
   transform: translateY(1px);
 }
 
+body > .login-feedback,
 body > main > #status,
 body > main > .publication-status {
   position: fixed;
@@ -1560,6 +1561,31 @@ body > main > .publication-status {
   background: var(--panel);
   box-shadow: var(--frost-shadow, 0 8px 28px rgb(10 20 32 / 14%));
   overflow-wrap: anywhere;
+}
+body > .login-feedback {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  z-index: 110;
+}
+.login-feedback[data-state="error"] {
+  border-color: var(--line);
+}
+.login-feedback span {
+  flex-basis: 100%;
+}
+.login-feedback button {
+  min-height: 38px;
+  padding: 6px 12px;
+}
+.login-feedback[data-state="error"] button:first-of-type {
+  background: var(--accent);
+  color: var(--primary-ink);
+  border-color: transparent;
 }
 body > main > .publication-status {
   bottom: max(76px, calc(env(safe-area-inset-bottom) + 60px));

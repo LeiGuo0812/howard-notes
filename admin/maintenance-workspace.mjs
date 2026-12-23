@@ -1,6 +1,4 @@
-import { restoreSession } from "./session.mjs"
 import { createWorkspace } from "./workspace.mjs"
-import { signIn, resumeSignIn } from "./auth.mjs"
 import { mountFrostedSpotlight } from "../scripts/lib/frosted-spotlight.mjs"
 import { trackDeployment } from "./deployment.mjs"
 import { createPanelWindow } from "./panel-window.mjs"
@@ -9,16 +7,14 @@ import { syncSitePalette } from "./theme.mjs"
 import { createPanelOutsideClose } from "./panel-outside-close.mjs"
 import { keepMaintenanceTaskWindowOpen } from "./maintenance-task-policy.mjs"
 
-const INTENT_KEY = "howard-maintenance-return"
-
 export async function createMaintenanceWorkspace({
   siteBase,
   version,
   onSession,
+  onLogin,
   templatePromise,
 }) {
   const base = new URL(siteBase)
-  const configUrl = new URL("admin/auth-config.json", base).href
   const templateFile =
     typeof __HOWARD_WORKSPACE_TEMPLATE__ !== "undefined"
       ? __HOWARD_WORKSPACE_TEMPLATE__
@@ -135,7 +131,6 @@ export async function createMaintenanceWorkspace({
     mode = "panel",
     activeAction = "articles",
     visible = false,
-    authenticating = false,
     stopDeployment = () => {},
     noticeTimer,
     pendingSynchronization = null
@@ -218,7 +213,7 @@ export async function createMaintenanceWorkspace({
       )
       setupPrivateNotes({ siteBase: base.href })
     },
-    onReauthenticate: () => (account ? reconnect() : login()),
+    onReauthenticate: onLogin,
     onClose: hide,
     onStarted(result) {
       if (!result.completion) showProgress(result.label)
@@ -439,67 +434,6 @@ export async function createMaintenanceWorkspace({
       else hide()
     }
   })
-  async function login() {
-    if (authenticating) return
-    if (account && performance.now() < sessionDeadline) {
-      updateControls()
-      return
-    }
-    authenticating = true
-    try {
-      if (!account) {
-        try {
-          sessionStorage.setItem(
-            INTENT_KEY,
-            JSON.stringify({
-              url: location.href,
-              scroll: window.scrollY,
-              expires: Date.now() + 300000,
-            }),
-          )
-        } catch {
-          // signIn reports when its required short-lived proof cannot be stored.
-        }
-      }
-      await workspace.connect(
-        await signIn({
-          preservePage: !!account,
-          configUrl,
-          returnTo: location.href,
-        }),
-      )
-    } finally {
-      authenticating = false
-    }
-  }
-  async function reconnect() {
-    if (authenticating) return
-    authenticating = true
-    try {
-      await workspace.connect(
-        await signIn({ preservePage: true, configUrl, returnTo: location.href }),
-      )
-    } finally {
-      authenticating = false
-    }
-  }
-  async function resume() {
-    let intent
-    try {
-      intent = JSON.parse(sessionStorage.getItem(INTENT_KEY) || "null")
-    } catch {}
-    try {
-      await workspace.connect(
-        (await resumeSignIn({ configUrl })) || (await restoreSession(new URL("../", configUrl))),
-      )
-      if (account && intent?.url === location.href && Number.isFinite(intent.scroll))
-        requestAnimationFrame(() => window.scrollTo({ top: Math.max(0, intent.scroll) }))
-    } finally {
-      try {
-        sessionStorage.removeItem(INTENT_KEY)
-      } catch {}
-    }
-  }
   // New commands can be registered without coupling public page components to editor internals.
   const commands = new Map([
     [
@@ -561,7 +495,7 @@ export async function createMaintenanceWorkspace({
         showPanel("settings")
       },
     ],
-    ["reconnect", reconnect],
+    ["reconnect", onLogin],
     ["logout", () => workspace.logout()],
   ])
   function defaultMobileView() {
@@ -570,8 +504,7 @@ export async function createMaintenanceWorkspace({
   }
   async function perform(action, { openingLayout } = {}) {
     if (action === "logout") return workspace.logout()
-    if (action === "reconnect") return reconnect()
-    if (!account) return login()
+    if (action === "reconnect" || !account) return onLogin()
     const serial = ++actionSerial
     if (workspace.isBusy() && !(action === "new" && workspace.isSavingSettings())) {
       showCurrentWindow()
@@ -644,8 +577,7 @@ export async function createMaintenanceWorkspace({
       sessionDeadline = 0
       updateControls()
     },
-    login,
-    resume,
+    hasEdits: workspace.dirty,
     logout: () => workspace.logout(),
     perform,
     getOwnerAccess() {

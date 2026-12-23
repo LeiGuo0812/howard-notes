@@ -1,3 +1,5 @@
+import authConfig from "./auth-config.json" with { type: "json" }
+
 const encode = (bytes) =>
   btoa(String.fromCharCode(...bytes))
     .replaceAll("+", "-")
@@ -45,19 +47,27 @@ export function acceptsResult(data, channel) {
 async function requestJSON(url, options = {}) {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 10000)
+  const abort = () => controller.abort()
+  options.signal?.addEventListener("abort", abort, { once: true })
   try {
+    options.signal?.throwIfAborted()
     const response = await fetch(url, {
       credentials: "omit",
       cache: "no-store",
+      redirect: "error",
       ...options,
       signal: controller.signal,
     })
     return { response, data: await response.json() }
   } finally {
     clearTimeout(timeout)
+    options.signal?.removeEventListener("abort", abort)
   }
 }
 async function loginOrigin(configUrl) {
+  // Use the same public, build-time origin as the site's CSP. A first click
+  // needs no manifest, maintenance module, or network configuration request.
+  if (configUrl === undefined) return brokerOrigin(authConfig.brokerOrigin)
   const url = new URL(configUrl ?? "auth-config.json", location.href)
   if (url.origin !== location.origin || url.username || url.password)
     throw new Error("登录设置地址不正确。")
@@ -66,8 +76,17 @@ async function loginOrigin(configUrl) {
   if (!data.brokerOrigin) throw new Error("账号登录尚未开通，请先完成首次配置。")
   return brokerOrigin(data.brokerOrigin)
 }
-function clearPending() {
+export function hasPendingLogin() {
+  if (new URL(location.href).searchParams.has("login")) return true
   try {
+    return !!sessionStorage.getItem(PENDING_KEY)
+  } catch {
+    return false
+  }
+}
+export function clearPending(stored) {
+  try {
+    if (stored !== undefined && sessionStorage.getItem(PENDING_KEY) !== stored) return
     sessionStorage.removeItem(PENDING_KEY)
   } catch {
     // Login tokens are never stored; an unavailable proof store cannot block cleanup.
@@ -80,7 +99,7 @@ function closePopup(popup) {
     // COOP may sever the window reference while the authorization page remains open.
   }
 }
-function waitForResult(pending) {
+function waitForResult(pending, signal) {
   return new Promise((resolve, reject) => {
     let done = false,
       requesting = false,
@@ -90,6 +109,7 @@ function waitForResult(pending) {
       done = true
       clearTimeout(timer)
       clearTimeout(timeout)
+      signal?.removeEventListener("abort", abort)
       window.removeEventListener("focus", wake)
       document.removeEventListener("visibilitychange", wake)
       if (error) reject(error)
@@ -104,6 +124,7 @@ function waitForResult(pending) {
       try {
         const { response, data } = await requestJSON(`${pending.origin}/result`, {
           method: "POST",
+          signal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ channel: pending.channel, secret: pending.secret }),
         })
@@ -136,6 +157,9 @@ function waitForResult(pending) {
       () => finish(new Error("登录已超时，请重试。")),
       Math.max(0, pending.expires - Date.now()),
     )
+    const abort = () => finish(new Error("本次登录已停止。"))
+    if (signal?.aborted) return abort()
+    signal?.addEventListener("abort", abort, { once: true })
     window.addEventListener("focus", wake)
     document.addEventListener("visibilitychange", wake)
     void poll()
@@ -145,7 +169,8 @@ function waitForResult(pending) {
 // A popup is opened synchronously from the click when the current editor must stay intact.
 // Initial login always uses the same tab; only a short-lived claim proof survives navigation.
 // GitHub credentials remain in memory and never enter storage or URLs.
-export async function signIn({ preservePage = false, configUrl, returnTo } = {}) {
+export async function signIn({ preservePage = false, configUrl, returnTo, signal } = {}) {
+  signal?.throwIfAborted()
   const channel = encode(crypto.getRandomValues(new Uint8Array(32)))
   const redirect = !preservePage
   const popup = redirect
@@ -182,19 +207,26 @@ export async function signIn({ preservePage = false, configUrl, returnTo } = {})
       new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret))),
     )
     const pending = { channel, secret, origin, expires: Date.now() + LOGIN_MS }
-    const prepared = await requestJSON(`${origin}/prepare`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ channel, challenge }),
-    })
-    if (!prepared.response.ok || prepared.data.ready !== true)
-      throw new Error(
-        typeof prepared.data.error === "string" &&
-          prepared.data.error.length > 0 &&
-          prepared.data.error.length <= 300
-          ? prepared.data.error
-          : "无法准备 GitHub 登录，请稍后重试。",
-      )
+    // GET /login registers a fresh channel before redirecting to GitHub.
+    // Only popups poll concurrently with navigation and need /prepare first.
+    signal?.throwIfAborted()
+    if (popup) {
+      const prepared = await requestJSON(`${origin}/prepare`, {
+        method: "POST",
+        signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ channel, challenge }),
+      })
+      if (!prepared.response.ok || prepared.data?.ready !== true)
+        throw new Error(
+          typeof prepared.data?.error === "string" &&
+            prepared.data.error.length > 0 &&
+            prepared.data.error.length <= 300
+            ? prepared.data.error
+            : "无法准备 GitHub 登录，请稍后重试。",
+        )
+      signal?.throwIfAborted()
+    }
     const login = new URL("/login", origin)
     login.search = new URLSearchParams({
       channel,
@@ -210,11 +242,16 @@ export async function signIn({ preservePage = false, configUrl, returnTo } = {})
         clearPending()
         throw new Error("浏览器禁止临时登录存储，请允许此网站使用存储后重试。")
       }
-      location.assign(login.href)
+      try {
+        location.assign(login.href)
+      } catch (error) {
+        clearPending(JSON.stringify(pending))
+        throw error
+      }
       return null
     }
     popup.location.replace(login.href)
-    return await waitForResult(pending)
+    return await waitForResult(pending, signal)
   } catch (error) {
     if (error.name === "AbortError") throw new Error("连接登录服务超时，请检查网络后重试。")
     if (error.name === "TypeError") throw new Error("无法连接登录服务，请检查网络后重试。")
@@ -224,12 +261,13 @@ export async function signIn({ preservePage = false, configUrl, returnTo } = {})
   }
 }
 
-export async function resumeSignIn({ configUrl } = {}) {
+export async function resumeSignIn({ configUrl, signal } = {}) {
+  signal?.throwIfAborted()
   const url = new URL(location.href)
   const channel = url.searchParams.get("login")
   if (url.searchParams.has("login")) {
     url.searchParams.delete("login")
-    window.history.replaceState(null, "", url.href)
+    window.history.replaceState(window.history.state, "", url.href)
   }
   let stored
   try {
@@ -238,22 +276,31 @@ export async function resumeSignIn({ configUrl } = {}) {
     if (channel) throw new Error("浏览器无法恢复登录，请允许此网站使用存储后重试。")
     return null
   }
-  if (!stored && !channel) return null
+  if (!stored && channel === null) return null
   try {
-    const pending = JSON.parse(stored || "null")
+    if (channel === null) throw new Error("没有收到 GitHub 授权结果，请重新授权。")
+    let pending
+    try {
+      pending = JSON.parse(stored || "null")
+    } catch {
+      throw new Error("登录已失效，请重新登录。")
+    }
     if (
       !pending ||
       !RANDOM_VALUE.test(pending.channel || "") ||
       !RANDOM_VALUE.test(pending.secret || "") ||
-      (channel !== null && channel !== pending.channel) ||
+      channel !== pending.channel ||
       !Number.isFinite(pending.expires) ||
       pending.expires <= Date.now() ||
       pending.expires > Date.now() + LOGIN_MS ||
-      brokerOrigin(pending.origin) !== (await loginOrigin(configUrl))
+      pending.origin !== (await loginOrigin(configUrl))
     )
       throw new Error("登录已失效，请重新登录。")
-    return await waitForResult(pending)
+    // The broker writes the result before its redirect. Bound transient
+    // retries on return separately from the interactive popup's lifetime.
+    pending.expires = Math.min(pending.expires, Date.now() + 20000)
+    return await waitForResult(pending, signal)
   } finally {
-    clearPending()
+    clearPending(stored)
   }
 }

@@ -280,6 +280,18 @@
     color: var(--secondary);
     white-space: nowrap;
   }
+  &.login-feedback {
+    z-index: calc(var(--glass-z-maintenance) + 3);
+    span {
+      flex-basis: 100%;
+    }
+    &[data-state="error"] button:first-of-type {
+      background: var(--secondary);
+      color: var(--light);
+      border-color: transparent;
+      min-height: 38px;
+    }
+  }
   .maintenance-pending-sync {
     flex-basis: 100%;
     padding-top: 8px;
