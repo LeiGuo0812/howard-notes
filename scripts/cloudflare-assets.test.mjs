@@ -520,3 +520,17 @@ test("immutable cache rules match only named build outputs", async () => {
   assert.equal(headers.match(/immutable/g).length, 3)
   assert(!/json|html|library\/source-|wrong/.test(headers))
 })
+
+test("previous and current editor retry metadata resolve to the actual hashed admin chunk", () => {
+  for (const entry of ["workspace-ABCD7890.js", "chunks/workspace-ABCD7890.js"]) {
+    const refs = assetReferences(
+      `<meta name="howard-editor-entry" content="${entry}"><script src="workspace-OTHER.js"></script>`,
+      site + "admin/",
+      site,
+    )
+    assert.deepEqual(refs, [
+      site + "admin/chunks/workspace-ABCD7890.js",
+      site + "admin/workspace-OTHER.js",
+    ])
+  }
+})

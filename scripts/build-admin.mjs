@@ -84,7 +84,7 @@ if (!editor || !/^workspace-[A-Z0-9]+\.js$/.test(path.basename(editor[0])))
   throw new Error("The editor entry is missing.")
 const htmlWithEntry = preparedHtml
   .replace("__ADMIN_SCRIPT__", entryName)
-  .replace("__ADMIN_EDITOR__", path.basename(editor[0]))
+  .replace("__ADMIN_EDITOR__", `chunks/${path.basename(editor[0])}`)
 const version = createHash("sha256")
   .update(htmlWithEntry)
   .update(JSON.stringify(authConfig))

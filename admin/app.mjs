@@ -30,8 +30,8 @@ function importWorkspace() {
   // a rejected dynamic import for the rest of the page's lifetime.
   if (importFailed) {
     const chunk = document.querySelector('meta[name="howard-editor-entry"]')?.content
-    if (/^workspace-[A-Z0-9]+\.js$/.test(chunk)) {
-      const target = new URL(`./chunks/${chunk}`, import.meta.url)
+    if (/^chunks\/workspace-[A-Z0-9]+\.js$/.test(chunk)) {
+      const target = new URL(chunk, import.meta.url)
       target.searchParams.set("retry", String(Date.now()))
       return import(target.href)
     }

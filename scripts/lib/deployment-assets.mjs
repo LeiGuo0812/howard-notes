@@ -16,6 +16,13 @@ export const manifestName = "deployment-manifest.json"
 export function assetReferences(text, parent, site) {
   const base = new URL(site)
   const found = new Set()
+  // Early editor retry metadata stores only a basename. Resolve that one
+  // field like the old admin loader, without rewriting real script URLs.
+  if (new URL(parent).href === new URL("admin/", base).href)
+    text = text.replace(
+      /(<meta\s+name="howard-editor-entry"\s+content=")(workspace-[A-Z0-9]+\.js")/g,
+      "$1chunks/$2",
+    )
   for (const match of text.matchAll(
     /["'(=]\s*([^\s"'<>`(){};,]+\.(?:m?js|css|wasm|woff2?|ttf|otf|txt|html)(?![\w.-])(?:\?[^\s"'<>`(){};,]*)?)/gi,
   )) {
