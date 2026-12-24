@@ -34,9 +34,11 @@ Cloudflare 内容 Worker 托管主站和编辑器，GitHub Pages 提供静态备
 
 后台入口脚本使用内容哈希文件名，HTML 中的 `howard-admin-version` 同时覆盖脚本、模板／CSP 和公开登录配置。旧 `admin.js` 只在新加载的旧页面中升级到带版本的管理地址，保留 OAuth 返回参数和临时领取证明；它不会刷新已经运行的编辑器。部署后要实际核对新版入口可用，再向手机用户提供带版本的链接。Pages 的 HTML 仍可能缓存，不能仅凭源码构建成功认定手机已加载新版。
 
-登录服务仅向页面返回预设的原因和阶段码。GH00 表示请求或 Cookie 校验，GH01 表示授权页返回错误或邮箱问题，GH02 表示授权码问题，GH03 表示应用配置，GH04 表示凭据兑换，GH05 表示身份与所有者校验，GH06 表示仓库授权，GH07 表示短期授权配置，GH08 表示回调处理异常。不要根据“没有看到授权页”推断用户取消。
+登录服务仅向页面返回预设的原因和阶段码。GH00 表示请求或 Cookie 校验，GH01 表示授权页返回错误或邮箱问题，GH02 表示授权码问题，GH03 表示应用配置，GH04 表示凭据兑换，GH05 表示身份与所有者校验，GH06 表示仓库授权，GH07 表示短期授权配置，GH08 表示回调处理异常，GH09 表示 GitHub 临时限流。不要根据“没有看到授权页”推断用户取消。
 
-令牌兑换 POST 限时 15 秒且不重放。身份和仓库只读请求并发执行，每次限时 8 秒，仅对网络异常、响应解析异常、408 和 5xx 再试一次。两个检查都通过才返回凭据。排障时参考 [GitHub 凭据兑换错误](https://docs.github.com/en/apps/oauth-apps/maintaining-oauth-apps/troubleshooting-oauth-app-access-token-request-errors) 和[GitHub 授权错误说明](https://docs.github.com/en/apps/oauth-apps/maintaining-oauth-apps/troubleshooting-authorization-request-errors)
+遇到 HTTP 429，或明确指示限流的 403，优先采用 `Retry-After` 和配额重置时间。没有有效提示时，本页默认等待 60 秒。倒计时结束后由用户重新发起，不重放旧授权码。等待时间是重试建议，不能保证届时解除限流。参见 [GitHub 请求限流处理](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)。
+
+Workers 上游请求用 `redirect: "manual"`，拒绝重定向。令牌兑换 POST 限时 15 秒且不重放。身份和仓库只读请求并发执行，每次限时 8 秒，仅对网络异常、响应解析异常、408 和 5xx 再试一次。两个检查都通过才返回凭据。排障时参考 [GitHub 凭据兑换错误](https://docs.github.com/en/apps/oauth-apps/maintaining-oauth-apps/troubleshooting-oauth-app-access-token-request-errors) 和[GitHub 授权错误说明](https://docs.github.com/en/apps/oauth-apps/maintaining-oauth-apps/troubleshooting-authorization-request-errors)
 
 修改应用设置或安装后可打开 Worker 的 `/ready` 页面重新进入仓库安装流程。图片托管设置中的“仓库授权”会显示当前图片仓库；保留博客仓库并添加图床仓库，保存后重新登录。不要取消 GitHub App 的短期用户授权设置。应用密钥加密保存在 D1，解密密钥是 Worker Secret；不要把任何密钥填入前端配置。
 
@@ -45,6 +47,8 @@ Cloudflare 内容 Worker 托管主站和编辑器，GitHub Pages 提供静态备
 生产配置保留应用事件日志并关闭逐请求调用日志，查询字符串开启脱敏。错误事件只记录固定服务名、事件码及预定义的失败阶段码。不要记录 OAuth state、Cookie、令牌、请求体或上游原始错误。排查授权失败时同时核对 GitHub App 安装权限与部署版本，日志不能替代实际登录验收。
 
 ## 验证和更新
+
+在项目根目录安装两套锁定依赖后，运行 `node auth-service/check-runtime.mjs`。此检查通过本地 workerd、临时 D1 和模拟 GitHub 依次验证成功、限流和拒绝重复领取，能发现普通 Node 测试覆盖不到的运行时差异。另在构建后运行 `node scripts/check-login.mjs`，检查浏览器行为。真实站长同意授权需独立验证。
 
 以下命令在 `<PROJECT_DIR>/auth-service` 中执行；使用原有受控绑定配置，不把模板当作生产配置。
 

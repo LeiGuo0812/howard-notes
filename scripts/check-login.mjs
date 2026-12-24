@@ -74,6 +74,14 @@ async function fixture(width, admin = false, mode = "normal") {
             json: { pending: true },
             headers: { "access-control-allow-origin": "*" },
           })
+        if (mode === "throttled")
+          return json({
+            type: "howard-github-auth",
+            channel,
+            error: "[GH09] GitHub 暂时限制了授权兑换请求（HTTP 429）。",
+            serverTime: 1800000000000,
+            retryAt: 1800000060000,
+          })
         const response =
           mode === "refusal"
             ? { error: "你已取消 GitHub 授权。" }
@@ -248,8 +256,28 @@ async function check(width, admin, mode) {
       return
     const callback = new URL(start)
     callback.searchParams.set("login", url.searchParams.get("channel"))
-    if (["claim-timeout", "active-expiry"].includes(mode)) await page.clock.install()
+    if (["claim-timeout", "active-expiry", "throttled"].includes(mode)) await page.clock.install()
     await page.goto(callback.href, { waitUntil: "load" })
+    if (mode === "throttled") {
+      const countdown = page.locator(".login-feedback").filter({ hasText: /GH09/ })
+      await countdown.waitFor()
+      assert.equal(await retry.count(), 0)
+      await activate(login)
+      assert.equal(authorizations.length, 1)
+      await page.reload()
+      await countdown.waitFor()
+      await page.clock.fastForward(61000)
+      await retry.waitFor()
+      await activate(retry)
+      await page.waitForURL(config.brokerOrigin + "/login?**")
+      assert.equal(authorizations.length, 2)
+      assert.equal(requests.filter((p) => p === "/result").length, 1)
+      assert.notEqual(
+        authorizations[0].searchParams.get("channel"),
+        authorizations[1].searchParams.get("channel"),
+      )
+      return
+    }
     if (["recover", "retry-import", "retry-editor"].includes(mode)) {
       const reconnect = error.getByRole("button", { name: "重试连接" })
       await reconnect.waitFor({ timeout: 12000 })
@@ -347,6 +375,7 @@ try {
         "interrupted",
         "expired",
         "back",
+        "throttled",
         "stalled",
         "native",
         "recover",
@@ -367,6 +396,7 @@ try {
       352,
       true,
       [
+        "throttled",
         "retry-editor",
         "editor-error",
         "refusal",

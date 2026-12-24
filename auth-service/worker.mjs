@@ -26,6 +26,26 @@ class LoginIssue extends Error {
     this.code = code
   }
 }
+// Prefer GitHub's explicit retry window. With no hint, use a one minute
+// local cooldown. Do not retry a code exchange after a response or timeout.
+function rateLimit(response, step) {
+  if (!response) return
+  const retry = response.headers.get("retry-after")
+  const exhausted = response.headers.get("x-ratelimit-remaining") === "0"
+  if (response.status !== 429 && !(response.status === 403 && (retry || exhausted))) return
+  const now = Date.now()
+  const retrySeconds =
+    retry && /^\d+$/.test(retry) ? Number(retry) : (Date.parse(retry) - now) / 1000
+  const reset = exhausted ? Number(response.headers.get("x-ratelimit-reset")) - now / 1000 : 0
+  const seconds = Math.ceil(
+    Math.max(Number.isFinite(retrySeconds) ? retrySeconds : 0, Number.isFinite(reset) ? reset : 0),
+  )
+  const retryAfter = seconds > 0 && seconds <= 86400 ? seconds : 60
+  const issue = new LoginIssue("GH09", `GitHub 暂时限制了${step}请求（HTTP ${response.status}）。`)
+  issue.retryAt = now + retryAfter * 1000
+  return issue
+}
+
 function authorizationFailure(code) {
   if (code === "access_denied") return "你已取消 GitHub 授权。"
   if (code === "redirect_uri_mismatch") return "GitHub 登录回调地址不匹配，请检查应用登录设置。"
@@ -151,7 +171,7 @@ async function exchange(fetcher, app, code, flow) {
   try {
     response = await fetcher("https://github.com/login/oauth/access_token", {
       method: "POST",
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(15000),
       headers: {
         Accept: "application/json",
@@ -166,8 +186,15 @@ async function exchange(fetcher, app, code, flow) {
         code_verifier: flow.verifier,
       }),
     })
+    const limited = rateLimit(response, "授权兑换")
+    if (limited) throw limited
+    // workerd only supports manual or follow. Never send the App secret
+    // to a redirect target and never accept a redirect as a token response.
+    if (response.status >= 300 && response.status < 400)
+      throw new Error("Unexpected GitHub redirect")
     token = await response.json()
-  } catch {
+  } catch (error) {
+    if (error instanceof LoginIssue) throw error
     throw new LoginIssue("GH04", "登录服务未收到 GitHub 的有效响应，请稍后重新授权。")
   }
   switch (token?.error) {
@@ -203,7 +230,7 @@ async function github(fetcher, path, token) {
     let response
     try {
       response = await fetcher(`https://api.github.com${path}`, {
-        redirect: "error",
+        redirect: "manual",
         signal: AbortSignal.timeout(8000),
         headers: {
           Accept: "application/vnd.github+json",
@@ -218,6 +245,8 @@ async function github(fetcher, path, token) {
       if (attempt) throw new LoginIssue(stage, `GitHub ${api}暂时无法连接，请稍后重新授权。`)
       continue
     }
+    const limited = rateLimit(response, api)
+    if (limited) throw limited
     if (!attempt && (response.status === 408 || response.status >= 500)) continue
     if (!identity && [403, 404].includes(response.status))
       throw new LoginIssue(
@@ -674,7 +703,9 @@ export async function handle(request, env, fetcher = (...args) => fetch(...args)
             reason: issue.code,
           }),
         )
-        payload = { error: issue.message }
+        payload = issue.retryAt
+          ? { error: issue.message + " 请稍后再试，避免连续点击。", retryAt: issue.retryAt }
+          : { error: issue.message }
       }
       // A failed handoff must not trigger a second write of the same result.
       return await complete(env, flow, payload)

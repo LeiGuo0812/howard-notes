@@ -131,7 +131,17 @@ function waitForResult(pending, signal) {
         if (response.status === 200) {
           if (!acceptsResult(data, pending.channel))
             return finish(new Error("登录返回信息不正确，请重新登录。"))
-          return data.error ? finish(new Error(data.error)) : finish(null, data)
+          if (!data.error) return finish(null, data)
+          const issue = new Error(data.error)
+          if (
+            data.error.startsWith("[GH09]") &&
+            Number.isSafeInteger(data.retryAt) &&
+            Number.isSafeInteger(data.serverTime) &&
+            data.retryAt > data.serverTime &&
+            data.retryAt - data.serverTime <= 86400000
+          )
+            issue.retryMs = data.retryAt - data.serverTime
+          return finish(issue)
         }
         if ([400, 401, 403, 404, 410].includes(response.status))
           return finish(

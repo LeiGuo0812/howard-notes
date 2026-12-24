@@ -4,6 +4,7 @@ import { hasSessionHint, restoreSession } from "./session.mjs"
 const INTENT = "howard-maintenance-return"
 const RETURN_MS = 300000
 const RETRY_MS = 120000
+const COOLDOWN = "howard-login-retry-at"
 const EXPIRED = "登录状态已过期，请重新授权。"
 
 function readIntent() {
@@ -33,7 +34,39 @@ function messageFor(error) {
 // Explicit login takes precedence over a passive cookie check, never over an
 // in-flight redirect or a single-use result claim.
 export function createLoginFlow({ siteBase, connect, preservePage, mainSite = false }) {
-  let active, feedback, offer, expiryTimer
+  let active, feedback, offer, expiryTimer, countdown
+  let retryAt = 0
+  try {
+    const saved = Number(sessionStorage.getItem(COOLDOWN))
+    if (saved > Date.now() && saved - Date.now() <= 86400000) retryAt = saved
+  } catch {}
+  function showCooldown() {
+    // The timestamp is the only information remembered across refreshes.
+    // A new authorization is always explicit and uses a new claim proof.
+    const text = "[GH09] GitHub 暂时限制了登录请求。"
+    show(text, "pending")
+    const message = feedback.querySelector("span")
+    const close = document.createElement("button")
+    close.type = "button"
+    close.textContent = "关闭"
+    close.onclick = hide
+    feedback.append(close)
+    const tick = () => {
+      const remaining = Math.ceil((retryAt - Date.now()) / 1000)
+      if (remaining <= 0) {
+        retryAt = 0
+        try {
+          sessionStorage.removeItem(COOLDOWN)
+        } catch {}
+        show("等待时间已到，可以重新授权。", "error")
+        return
+      }
+      message.textContent = `${text}请在 ${remaining} 秒后重新授权。`
+      countdown = setTimeout(tick, 1000)
+    }
+    feedback.setAttribute("aria-live", "off")
+    tick()
+  }
   // Recovery lives only in this document. Closing, signing out or starting
   // another attempt discards it. Never extend a credential's expiry.
   function discardOffer() {
@@ -60,13 +93,16 @@ export function createLoginFlow({ siteBase, connect, preservePage, mainSite = fa
     }
   }
   function hide() {
+    clearTimeout(countdown)
     discardOffer()
     feedback?.remove()
     feedback = null
     attach()
   }
   function show(text, state, action) {
+    clearTimeout(countdown)
     feedback ||= document.createElement("div")
+    feedback.removeAttribute("aria-live")
     feedback.className = mainSite ? "maintenance-notice login-feedback" : "login-feedback"
     feedback.dataset.state = state
     feedback.setAttribute("role", state === "error" ? "alert" : "status")
@@ -107,6 +143,22 @@ export function createLoginFlow({ siteBase, connect, preservePage, mainSite = fa
     active = null
     clearTimeout(attempt.timer)
     if (mainSite && attempt.stage !== "session" && !offer?.href) clearIntent()
+    if (!error && attempt.authenticated) {
+      retryAt = 0
+      try {
+        sessionStorage.removeItem(COOLDOWN)
+      } catch {}
+    }
+    if (!attempt.authenticated && !error && attempt.stage === "session" && retryAt > Date.now())
+      return showCooldown()
+    if (error?.retryMs) {
+      retryAt = Date.now() + error.retryMs
+      try {
+        sessionStorage.setItem(COOLDOWN, String(retryAt))
+      } catch {}
+      showCooldown()
+      return
+    }
     if (error) {
       const message =
         offer?.credentials && ["TypeError", "TimeoutError", "AbortError"].includes(error?.name)
@@ -132,6 +184,12 @@ export function createLoginFlow({ siteBase, connect, preservePage, mainSite = fa
     if (active) {
       if (stage !== "login" || active.stage !== "session") return
       active.controller.abort()
+    }
+    if (stage === "login" && retryAt > Date.now()) {
+      if (active?.stage === "session") active = null
+      discardOffer()
+      showCooldown()
+      return
     }
     const retry = stage === "connect" ? offer : null
     discardOffer()
@@ -225,6 +283,7 @@ export function createLoginFlow({ siteBase, connect, preservePage, mainSite = fa
           throw error
         }
         if (active !== attempt) return
+        attempt.authenticated = true
         if (intent?.url === location.href && Number.isFinite(intent.scroll))
           requestAnimationFrame(() => window.scrollTo({ top: Math.max(0, intent.scroll) }))
       }
@@ -243,6 +302,7 @@ export function createLoginFlow({ siteBase, connect, preservePage, mainSite = fa
       return
     }
     if (!mainSite || hasSessionHint()) return run("session")
+    if (retryAt > Date.now()) showCooldown()
   }
   window.addEventListener("pageshow", (event) => {
     if (event.persisted && active?.stage === "redirect") interrupt(active)

@@ -1256,7 +1256,7 @@ test("the exchange is sent once, reports a fixed stage and never echoes an upstr
     let count = 0
     const exchange = async (url, options) => {
       count++
-      assert.equal(options.redirect, "error")
+      assert.equal(options.redirect, "manual")
       assert.equal(options.headers["User-Agent"], "Howard-Notes-Login")
       if (error === "timeout") throw new Error("不应返回敏感上游文本")
       return Response.json({ error, error_description: "不应返回敏感上游文本" }, { status: 400 })
@@ -1291,5 +1291,65 @@ test("only temporary GitHub read failures get one retry and repository denial ne
       assert.match(payload.error, /GH06/)
       assert.ok(!payload.error.includes("private details"))
     }
+  }
+})
+
+test("GitHub rate limits preserve retry windows, avoid replay, and never return upstream bodies", async () => {
+  for (const [endpoint, status, headers, delay] of [
+    ["/access_token", 429, { "Retry-After": "73" }, 73],
+    ["/access_token", 429, {}, 60],
+    ["/user", 429, { "Retry-After": "11" }, 11],
+    [
+      "/repos/",
+      403,
+      {
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(Math.ceil(Date.now() / 1000) + 90),
+      },
+      90,
+    ],
+  ]) {
+    const { env } = await configured()
+    const pending = await startResult(env, "redirect")
+    const api = upstream()
+    let hits = 0
+    const fetcher = (url, options) => {
+      if (url.includes(endpoint)) {
+        hits++
+        return new Response("private upstream text", { status, headers })
+      }
+      return api.fetcher(url, options)
+    }
+    const start = Date.now()
+    const callbackResult = await handle(callback(pending), env, fetcher)
+    assert.equal(callbackResult.status, 302)
+    assert.equal(hits, 1)
+    const payload = await (await handle(resultRequest(env), env)).json()
+    assert.match(payload.error, /GH09/)
+    assert.ok(!payload.error.includes("private upstream text"))
+    assert.equal(payload.token, undefined)
+    assert.ok(Math.abs(payload.retryAt - start - delay * 1000) < 2200)
+    assert.equal((await handle(resultRequest(env), env)).status, 403)
+  }
+})
+test("the worker uses manual redirect handling for every GitHub request and fails closed on redirects", async () => {
+  for (const target of ["/access_token", "/user", "/repos/"]) {
+    const { env } = await configured()
+    const pending = await startResult(env, "redirect")
+    const api = upstream()
+    const modes = []
+    await handle(callback(pending), env, (url, options) => {
+      modes.push(options.redirect)
+      if (url.includes(target))
+        return new Response("bad", {
+          status: 307,
+          headers: { Location: "https://elsewhere.invalid" },
+        })
+      return api.fetcher(url, options)
+    })
+    const payload = await (await handle(resultRequest(env), env)).json()
+    assert.equal(payload.token, undefined)
+    assert.match(payload.error, /GH0[456]/)
+    assert.deepEqual(modes, Array(target === "/access_token" ? 1 : 3).fill("manual"))
   }
 })
