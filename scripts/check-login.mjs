@@ -56,7 +56,8 @@ async function fixture(width, admin = false, mode = "normal") {
       requests.push(url.pathname)
       if (url.pathname === "/login") {
         authorizations.push(url)
-        if (mode === "stalled") return route.abort("aborted")
+        if (mode === "stalled" || (mode === "native" && authorizations.length === 1))
+          return route.abort("aborted")
         return route.fulfill({ contentType: "text/html", body: "<title>Auth stub</title>" })
       }
       if (url.pathname === "/prepare") return json({ ready: true })
@@ -65,7 +66,7 @@ async function fixture(width, admin = false, mode = "normal") {
         if (
           mode === "pending" ||
           mode === "claim-timeout" ||
-          (mode === "popup" &&
+          (["popup", "storage"].includes(mode) &&
             !authorizations.some((url) => url.searchParams.get("channel") === channel))
         )
           return route.fulfill({
@@ -91,8 +92,22 @@ async function fixture(width, admin = false, mode = "normal") {
     if (name.endsWith("/") || !name) name += "index.html"
     if (name.startsWith("admin/chunks/workspace-")) {
       requests.push("editor")
+      if (mode === "retry-editor") {
+        if (!url.searchParams.has("retry"))
+          return route.fulfill({ status: 503, body: "Unavailable" })
+        return route.fulfill({
+          contentType: "text/javascript",
+          body: 'export function createWorkspace(){return {connect(){document.body.dataset.connected="yes"}}}',
+        })
+      }
       if (mode === "editor-error") return route.fulfill({ status: 503, body: "Unavailable" })
     }
+    if (
+      mode === "retry-import" &&
+      name.startsWith("maintenance-assets/maintenance-") &&
+      !url.searchParams.has("retry")
+    )
+      return route.fulfill({ status: 503, body: "Unavailable" })
     if (name.startsWith("postscript-")) {
       if (mode === "early") {
         await paused
@@ -108,7 +123,11 @@ async function fixture(width, admin = false, mode = "normal") {
     }
     if (name.endsWith("auth-config.json") || name === "maintenance-assets/manifest.json") {
       requests.push(name)
-      if (mode === "manifest-error") return route.fulfill({ status: 503, body: "Unavailable" })
+      if (
+        mode === "manifest-error" ||
+        (mode === "recover" && requests.filter((x) => x === name).length === 1)
+      )
+        return route.fulfill({ status: 503, body: "Unavailable" })
     }
     const file = path.resolve(root, name)
     if (!file.startsWith(root + path.sep)) return route.abort()
@@ -155,6 +174,32 @@ async function check(width, admin, mode) {
       await retry.waitFor()
       assert.match(await error.innerText(), /存储/)
       assert.equal(authorizations.length, 0)
+      if (!admin) {
+        await activate(error.getByRole("button", { name: "新窗口登录" }))
+        await page.locator("[data-maintenance-status]").first().waitFor()
+        assert.equal(page.url(), start)
+        assert.equal(authorizations.length, 1)
+        assert.equal(authorizations[0].searchParams.get("mode"), "popup")
+      }
+      return
+    } else if (mode === "native") {
+      await page.clock.install()
+      await activate(login)
+      await waitForAuthorization(1)
+      await page.clock.fastForward(4500)
+      const link = error.getByRole("link", { name: "在此页打开 GitHub" })
+      await link.waitFor()
+      assert.equal(await link.getAttribute("href"), authorizations[0].href)
+      const box = await link.boundingBox()
+      assert.ok(box.x >= 0 && box.x + box.width <= width)
+      await activate(link)
+      await page.waitForURL(config.brokerOrigin + "/login?**")
+      assert.equal(authorizations[1].href, authorizations[0].href)
+      const callback = new URL(start)
+      callback.searchParams.set("login", authorizations[0].searchParams.get("channel"))
+      await page.goto(callback.href)
+      await page.locator("[data-maintenance-status]").first().waitFor()
+      assert.equal(requests.filter((p) => p === "/result").length, 1)
       return
     } else if (mode === "stalled") {
       await page.clock.install()
@@ -205,6 +250,18 @@ async function check(width, admin, mode) {
     callback.searchParams.set("login", url.searchParams.get("channel"))
     if (["claim-timeout", "active-expiry"].includes(mode)) await page.clock.install()
     await page.goto(callback.href, { waitUntil: "load" })
+    if (["recover", "retry-import", "retry-editor"].includes(mode)) {
+      const reconnect = error.getByRole("button", { name: "重试连接" })
+      await reconnect.waitFor({ timeout: 12000 })
+      assert.match(await error.innerText(), /L3.*授权已通过/)
+      await activate(reconnect)
+      if (admin) await page.locator("body[data-connected=yes]").waitFor()
+      else await page.locator("[data-maintenance-status]").first().waitFor()
+      assert.equal(requests.filter((p) => p === "/result").length, 1)
+      assert.equal(authorizations.length, 1)
+      assert.equal(await page.evaluate((k) => sessionStorage.getItem(k), pending), null)
+      return
+    }
     if (mode === "active-expiry") {
       await page.locator("[data-maintenance-status]").first().waitFor()
       await page.clock.fastForward(601000)
@@ -291,6 +348,9 @@ try {
         "expired",
         "back",
         "stalled",
+        "native",
+        "recover",
+        "retry-import",
         "storage",
         "slow-session",
         "pending",
@@ -302,11 +362,21 @@ try {
         "missing-page-scripts",
       ],
     ],
-    [1440, false, ["normal", "refusal", "blocked-popup", "popup"]],
+    [1440, false, ["native", "recover", "normal", "refusal", "blocked-popup", "popup"]],
     [
       352,
       true,
-      ["editor-error", "refusal", "double", "interrupted", "expired", "storage", "back", "offline"],
+      [
+        "retry-editor",
+        "editor-error",
+        "refusal",
+        "double",
+        "interrupted",
+        "expired",
+        "storage",
+        "back",
+        "offline",
+      ],
     ],
   ]) {
     for (const mode of modes) {

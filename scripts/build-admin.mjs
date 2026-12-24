@@ -76,7 +76,15 @@ const entry = Object.entries(bundle.metafile.outputs).find(
 )
 if (!entry) throw new Error("The admin bundle entry is missing.")
 const entryName = path.basename(entry[0])
-const htmlWithEntry = preparedHtml.replace("__ADMIN_SCRIPT__", entryName)
+const editor = Object.entries(bundle.metafile.outputs).find(
+  ([, output]) =>
+    output.entryPoint && path.resolve(output.entryPoint) === path.resolve("admin/workspace.mjs"),
+)
+if (!editor || !/^workspace-[A-Z0-9]+\.js$/.test(path.basename(editor[0])))
+  throw new Error("The editor entry is missing.")
+const htmlWithEntry = preparedHtml
+  .replace("__ADMIN_SCRIPT__", entryName)
+  .replace("__ADMIN_EDITOR__", path.basename(editor[0]))
 const version = createHash("sha256")
   .update(htmlWithEntry)
   .update(JSON.stringify(authConfig))

@@ -1,5 +1,6 @@
 import { createLoginFlow } from "./login-flow.mjs"
 // The reader loads only this launcher. Editor/preview dependencies arrive on demand.
+let loadCount = 0
 let runtimePromise
 let runtime
 let mounted = false
@@ -38,6 +39,9 @@ async function loadRuntime() {
       if (!/^maintenance-[A-Z0-9]+\.js$/.test(manifest.entry))
         throw new Error("维护组件版本不正确，请刷新后重试。")
       const entry = new URL(`maintenance-assets/${manifest.entry}`, base)
+      // Failed module requests can remain cached in this document. Retry
+      // the same validated entry under a fresh URL on an explicit retry.
+      if (loadCount++) entry.searchParams.set("retry", String(loadCount))
       const module = await import(entry.href)
       controller.signal.throwIfAborted()
       return module.createMaintenance({

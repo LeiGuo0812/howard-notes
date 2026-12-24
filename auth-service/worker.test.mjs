@@ -1184,3 +1184,112 @@ test("concurrent OAuth checks retain identity-before-repository errors and never
     assertNoCredentials(JSON.stringify(payload))
   }
 })
+
+test("explicit login asks for an account and concurrent tabs keep independent single-use cookies", async () => {
+  const { env } = await configured()
+  const a = await startResult(env, "redirect", "a".repeat(43))
+  const b = await startResult(env, "redirect", "b".repeat(43))
+  assert.equal(a.authorize.searchParams.get("prompt"), "select_account")
+  assert.equal(a.authorize.searchParams.has("login"), false)
+  const first = a.cookie.split("=")[0],
+    second = b.cookie.split("=")[0]
+  assert.notEqual(first, second)
+  const jar = a.cookie + "; " + b.cookie
+  const api = upstream()
+  const malformed = await handle(
+    new Request(origin + "/oauth/callback?state=broken", { headers: { cookie: jar } }),
+    env,
+    api.fetcher,
+  )
+  assert.equal(malformed.status, 400)
+  assert.equal(malformed.headers.has("Set-Cookie"), false)
+  const denied = await handle(
+    callback({ ...b, cookie: jar }, "error=access_denied"),
+    env,
+    api.fetcher,
+  )
+  assert.equal(denied.status, 302)
+  assert.equal(denied.headers.get("Set-Cookie").split("=")[0], second)
+  const ok = await handle(callback({ ...a, cookie: jar }), env, api.fetcher)
+  assert.equal(ok.status, 302)
+  assert.equal(ok.headers.get("Set-Cookie").split("=")[0], first)
+  assert.equal(api.calls.length, 3)
+  assert.equal((await handle(callback(a), env, api.fetcher)).status, 400)
+  assert.equal(
+    (await (await handle(resultRequest(env, { requestChannel: a.channel }), env)).json()).login,
+    "LeiGuo0812",
+  )
+  assert.match(
+    (await (await handle(resultRequest(env, { requestChannel: b.channel }), env)).json()).error,
+    /GH01/,
+  )
+})
+test("abandoned requests expire only older scoped cookies and preserve in-flight legacy cookies", async () => {
+  const { env } = await configured()
+  const pending = await start(env)
+  const cookies = ["a", "b", "c"].map((x) => "__Host-howard-flow-" + x.repeat(43) + "=abandoned")
+  const res = await handle(
+    new Request(`${origin}/login?channel=${channel}`, { headers: { Cookie: cookies.join("; ") } }),
+    env,
+  )
+  assert.equal(res.status, 302)
+  const issued = res.headers.getSetCookie()
+  assert.equal(issued.length, 2)
+  assert.ok(issued[1].startsWith(cookies[0].split("=")[0] + "=;"))
+  assert.match(issued[1], /Max-Age=0/)
+  pending.cookie = "__Host-howard-flow=" + pending.cookie.split("=")[1]
+  const legacy = await handle(callback(pending), env, upstream().fetcher)
+  assert.equal(legacy.status, 200)
+  assert.match(legacy.headers.get("Set-Cookie"), /^__Host-howard-flow=;/)
+})
+test("the exchange is sent once, reports a fixed stage and never echoes an upstream message", async () => {
+  for (const [error, stage] of [
+    ["bad_verification_code", "GH02"],
+    ["incorrect_client_credentials", "GH03"],
+    ["redirect_uri_mismatch", "GH03"],
+    ["unverified_user_email", "GH01"],
+    ["unknown", "GH04"],
+    ["timeout", "GH04"],
+  ]) {
+    const { env } = await configured()
+    const pending = await startResult(env, "redirect")
+    let count = 0
+    const exchange = async (url, options) => {
+      count++
+      assert.equal(options.redirect, "error")
+      assert.equal(options.headers["User-Agent"], "Howard-Notes-Login")
+      if (error === "timeout") throw new Error("不应返回敏感上游文本")
+      return Response.json({ error, error_description: "不应返回敏感上游文本" }, { status: 400 })
+    }
+    assert.equal((await handle(callback(pending), env, exchange)).status, 302)
+    assert.equal(count, 1)
+    const payload = await (await handle(resultRequest(env), env)).json()
+    assert.ok(payload.error.startsWith("[" + stage + "]"))
+    assert.ok(!payload.error.includes("不应返回"))
+    assert.equal(payload.token, undefined)
+    assert.equal((await handle(resultRequest(env), env)).status, 403)
+  }
+})
+test("only temporary GitHub read failures get one retry and repository denial never grants access", async () => {
+  for (const status of [503, 403, 404]) {
+    const { env } = await configured()
+    const pending = await startResult(env, "redirect")
+    const api = upstream()
+    let reads = 0
+    const fetcher = (url, options) => {
+      if (url.includes("/repos/") && ++reads === 1)
+        return new Response("private details", { status })
+      return api.fetcher(url, options)
+    }
+    await handle(callback(pending), env, fetcher)
+    const payload = await (await handle(resultRequest(env), env)).json()
+    assert.equal(reads, status === 503 ? 2 : 1)
+    assert.equal(api.calls.filter((x) => x.url.endsWith("/access_token")).length, 1)
+    if (status === 503) assert.equal(payload.login, "LeiGuo0812")
+    else {
+      assert.equal(payload.token, undefined)
+      assert.match(payload.error, /GH06/)
+      assert.ok(!payload.error.includes("private details"))
+    }
+  }
+})

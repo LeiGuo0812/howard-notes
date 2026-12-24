@@ -31,8 +31,7 @@ export function acceptsResult(data, channel) {
     data.channel === channel &&
     ((typeof data.error === "string" && data.error.length > 0 && data.error.length <= 300) ||
       (typeof data.token === "string" &&
-        data.token.length >= 16 &&
-        data.token.length <= 500 &&
+        /^[!-~]{16,8192}$/.test(data.token) &&
         typeof data.login === "string" &&
         data.login.length > 0 &&
         data.login.length <= 100 &&
@@ -169,7 +168,13 @@ function waitForResult(pending, signal) {
 // A popup is opened synchronously from the click when the current editor must stay intact.
 // Initial login always uses the same tab; only a short-lived claim proof survives navigation.
 // GitHub credentials remain in memory and never enter storage or URLs.
-export async function signIn({ preservePage = false, configUrl, returnTo, signal } = {}) {
+export async function signIn({
+  preservePage = false,
+  configUrl,
+  returnTo,
+  signal,
+  onRedirect,
+} = {}) {
   signal?.throwIfAborted()
   const channel = encode(crypto.getRandomValues(new Uint8Array(32)))
   const redirect = !preservePage
@@ -239,12 +244,20 @@ export async function signIn({ preservePage = false, configUrl, returnTo, signal
         sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending))
         if (sessionStorage.getItem(PENDING_KEY) !== JSON.stringify(pending)) throw new Error()
       } catch {
-        clearPending()
-        throw new Error("浏览器禁止临时登录存储，请允许此网站使用存储后重试。")
+        clearPending(JSON.stringify(pending))
+        throw new Error("浏览器禁止临时登录存储，请允许此网站使用存储，或选择新窗口登录。")
       }
+      // The native link is a fallback for mobile browsers that ignore a
+      // scripted navigation. It uses the exact same proof, never the secret.
+      const fallback = onRedirect?.(login.href, () => clearPending(JSON.stringify(pending)))
+      if (fallback?.manual) return null
       try {
         location.assign(login.href)
       } catch (error) {
+        if (fallback?.blocked) {
+          fallback.blocked()
+          return null
+        }
         clearPending(JSON.stringify(pending))
         throw error
       }
@@ -277,6 +290,9 @@ export async function resumeSignIn({ configUrl, signal } = {}) {
     return null
   }
   if (!stored && channel === null) return null
+  if (!stored)
+    throw new Error("登录已失效，未找到发起登录的标签页记录。请在原浏览器重试或使用新窗口登录。")
+  let keepNewer = false
   try {
     if (channel === null) throw new Error("没有收到 GitHub 授权结果，请重新授权。")
     let pending
@@ -289,18 +305,21 @@ export async function resumeSignIn({ configUrl, signal } = {}) {
       !pending ||
       !RANDOM_VALUE.test(pending.channel || "") ||
       !RANDOM_VALUE.test(pending.secret || "") ||
-      channel !== pending.channel ||
       !Number.isFinite(pending.expires) ||
       pending.expires <= Date.now() ||
       pending.expires > Date.now() + LOGIN_MS ||
       pending.origin !== (await loginOrigin(configUrl))
     )
       throw new Error("登录已失效，请重新登录。")
+    if (channel !== pending.channel) {
+      keepNewer = true
+      throw new Error("这是较早的登录返回，请完成最近一次授权。")
+    }
     // The broker writes the result before its redirect. Bound transient
     // retries on return separately from the interactive popup's lifetime.
     pending.expires = Math.min(pending.expires, Date.now() + 20000)
     return await waitForResult(pending, signal)
   } finally {
-    clearPending(stored)
+    if (!keepNewer) clearPending(stored)
   }
 }

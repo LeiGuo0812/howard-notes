@@ -1575,6 +1575,14 @@ body > .login-feedback {
 .login-feedback[data-state="error"] {
   border-color: var(--line);
 }
+.login-feedback a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 38px;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .login-feedback span {
   flex-basis: 100%;
 }

@@ -282,6 +282,14 @@
   }
   &.login-feedback {
     z-index: calc(var(--glass-z-maintenance) + 3);
+    box-sizing: border-box;
+    a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 38px;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
     span {
       flex-basis: 100%;
     }

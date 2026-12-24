@@ -385,7 +385,8 @@ test("result validation bounds the error, account and credential expiry", () => 
     { type: "other" },
     { login: "" },
     { login: "x".repeat(101) },
-    { token: "x".repeat(501) },
+    { token: "x".repeat(8193) },
+    { token: "x".repeat(50) + "\ninvalid" },
     { expiresAt: Date.now() + 28801000 },
     { serverTime: undefined },
     { serverTime: 0 },
@@ -476,4 +477,38 @@ test("an older callback cannot clear the new proof when it finishes late", async
   await claim
   assert.notEqual(JSON.parse(newer).channel, pending.channel)
   assert.equal(page.store.get(pendingKey), newer)
+})
+
+test("returning from an older login before polling cannot consume or remove the active proof", async (t) => {
+  const page = browser(t, { mobile: true })
+  await signIn()
+  const first = JSON.parse(page.store.get(pendingKey))
+  await signIn()
+  const second = page.store.get(pendingKey)
+  page.location.search = "?login=" + first.channel
+  await assert.rejects(resumeSignIn(), /较早/)
+  assert.equal(page.resultCalls, 0)
+  assert.equal(page.store.get(pendingKey), second)
+  page.location.search = "?login=" + JSON.parse(second).channel
+  assert.equal((await resumeSignIn()).login, "LeiGuo0812")
+  assert.equal(page.resultCalls, 1)
+})
+test("manual navigation uses the configured origin, never exposes the claim secret and cleans up only its own proof", async (t) => {
+  const page = browser(t, { mobile: true })
+  let url, discard
+  await signIn({
+    onRedirect(href, cleanup) {
+      url = new URL(href)
+      discard = cleanup
+      return { manual: true }
+    },
+  })
+  const pending = JSON.parse(page.store.get(pendingKey))
+  assert.equal(page.navigated, "")
+  assert.equal(url.origin, pending.origin)
+  assert.equal(url.searchParams.get("channel"), pending.channel)
+  assert.equal(url.href.includes(pending.secret), false)
+  await signIn()
+  discard()
+  assert.notEqual(JSON.parse(page.store.get(pendingKey)).channel, pending.channel)
 })

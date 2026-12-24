@@ -24,15 +24,34 @@ const flow = createLoginFlow({
   },
 })
 
+let importFailed = false
+function importWorkspace() {
+  // Use the exact chunk from this version of the HTML. Browsers can cache
+  // a rejected dynamic import for the rest of the page's lifetime.
+  if (importFailed) {
+    const chunk = document.querySelector('meta[name="howard-editor-entry"]')?.content
+    if (/^workspace-[A-Z0-9]+\.js$/.test(chunk)) {
+      const target = new URL(`./chunks/${chunk}`, import.meta.url)
+      target.searchParams.set("retry", String(Date.now()))
+      return import(target.href)
+    }
+  }
+  return import("./workspace.mjs")
+}
+
 async function loadWorkspace() {
   let timer
   try {
     return await Promise.race([
-      import("./workspace.mjs").catch(() => {
-        throw new Error("编辑器加载失败，请检查网络并刷新页面。")
+      importWorkspace().catch(() => {
+        importFailed = true
+        throw new Error("编辑器加载失败，请检查网络后重试连接。")
       }),
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error("编辑器加载超时，请检查网络并刷新页面。")), 15000)
+        timer = setTimeout(() => {
+          importFailed = true
+          reject(new Error("编辑器加载超时，请检查网络后重试连接。"))
+        }, 15000)
       }),
     ])
   } finally {

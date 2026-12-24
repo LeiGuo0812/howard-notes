@@ -1,8 +1,9 @@
-import { clearPending, hasPendingLogin, resumeSignIn, signIn } from "./auth.mjs"
+import { hasPendingLogin, resumeSignIn, signIn } from "./auth.mjs"
 import { hasSessionHint, restoreSession } from "./session.mjs"
 
 const INTENT = "howard-maintenance-return"
 const RETURN_MS = 300000
+const RETRY_MS = 120000
 const EXPIRED = "登录状态已过期，请重新授权。"
 
 function readIntent() {
@@ -32,7 +33,23 @@ function messageFor(error) {
 // Explicit login takes precedence over a passive cookie check, never over an
 // in-flight redirect or a single-use result claim.
 export function createLoginFlow({ siteBase, connect, preservePage, mainSite = false }) {
-  let active, feedback
+  let active, feedback, offer, expiryTimer
+  // Recovery lives only in this document. Closing, signing out or starting
+  // another attempt discards it. Never extend a credential's expiry.
+  function discardOffer() {
+    clearTimeout(expiryTimer)
+    if (offer?.href && mainSite) clearIntent()
+    offer?.discard?.()
+    offer = null
+  }
+  function keepOffer(value, lifetime) {
+    discardOffer()
+    offer = value
+    expiryTimer = setTimeout(() => {
+      discardOffer()
+      if (!active && feedback) show(EXPIRED, "error")
+    }, lifetime)
+  }
   const controls = () =>
     document.querySelectorAll(mainSite ? "[data-maintenance-login]" : "#login-button,#reconnect")
   function attach() {
@@ -43,6 +60,7 @@ export function createLoginFlow({ siteBase, connect, preservePage, mainSite = fa
     }
   }
   function hide() {
+    discardOffer()
     feedback?.remove()
     feedback = null
     attach()
@@ -63,7 +81,23 @@ export function createLoginFlow({ siteBase, connect, preservePage, mainSite = fa
       feedback.append(control)
     }
     if (state === "error") {
+      if (offer?.credentials) button("重试连接", () => void run("connect"))
+      if (offer?.href) {
+        const link = document.createElement("a")
+        link.href = offer.href
+        link.textContent = "在此页打开 GitHub"
+        link.target = "_self"
+        link.rel = "noreferrer nofollow"
+        link.setAttribute("data-router-ignore", "")
+        link.addEventListener("click", () => {
+          // Leave the matching proof for the callback, including after a slow navigation.
+          clearTimeout(expiryTimer)
+        })
+        feedback.append(link)
+      }
       button("重新授权", () => void login())
+      if (!preservePage() && !offer?.credentials)
+        button("新窗口登录", () => void run("login", true))
       button("关闭", hide)
     } else if (action) button("取消", action)
     attach()
@@ -72,35 +106,48 @@ export function createLoginFlow({ siteBase, connect, preservePage, mainSite = fa
     if (active !== attempt) return
     active = null
     clearTimeout(attempt.timer)
-    if (mainSite && attempt.stage !== "session") clearIntent()
-    if (error) show(messageFor(error), "error")
-    else hide()
+    if (mainSite && attempt.stage !== "session" && !offer?.href) clearIntent()
+    if (error) {
+      const message =
+        offer?.credentials && ["TypeError", "TimeoutError", "AbortError"].includes(error?.name)
+          ? "网站连接暂时中断，请检查网络后重试连接。"
+          : messageFor(error)
+      const prefix = {
+        session: "[S1] 恢复登录时出错。",
+        login: "[L1] ",
+        redirect: "[L1] ",
+        callback: "[L2] ",
+        connect: attempt.fromSession ? "[S2] 登录会话加载失败。" : "[L3] GitHub 授权已通过。",
+      }[attempt.stage]
+      show(/^\[GH\d\d\]/.test(message) ? message : prefix + message, "error")
+    } else hide()
   }
   function interrupt(attempt) {
     if (active !== attempt) return
     attempt.controller.abort()
-    if (attempt.stage === "redirect") clearPending()
+    attempt.discard?.()
     finish(attempt, new Error("未完成 GitHub 授权。"))
   }
-  async function run(stage) {
+  async function run(stage, forcePopup = false) {
     if (active) {
       if (stage !== "login" || active.stage !== "session") return
       active.controller.abort()
     }
-    const attempt = { stage, controller: new AbortController() }
+    const retry = stage === "connect" ? offer : null
+    discardOffer()
+    const attempt = { stage, controller: new AbortController(), fromSession: stage === "session" }
     active = attempt
     const { signal } = attempt.controller
-    const intent = stage === "callback" ? readIntent() : null
+    const intent = stage === "callback" ? readIntent() : retry?.intent
     try {
       let credentials
       if (stage === "login") {
-        const popup = !!preservePage()
+        const popup = forcePopup || !!preservePage()
         show(
           popup ? "请在新窗口完成 GitHub 授权。" : "正在前往 GitHub 授权…",
           "pending",
           popup ? () => interrupt(attempt) : null,
         )
-        if (navigator.onLine === false) throw new Error("网络已断开，请联网后重新授权。")
         const returnTo = new URL(location.href)
         returnTo.searchParams.delete("login")
         if (!popup && mainSite) {
@@ -115,18 +162,31 @@ export function createLoginFlow({ siteBase, connect, preservePage, mainSite = fa
             )
           } catch {}
         }
-        credentials = await signIn({ preservePage: popup, returnTo: returnTo.href, signal })
-        if (active !== attempt) return
-        if (!credentials) {
-          // location.assign only schedules a navigation. A blocked navigation
-          // or the Back button must not leave the page permanently busy.
-          attempt.stage = "redirect"
-          attempt.timer = setTimeout(() => {
-            if (active !== attempt) return
-            finish(attempt, new Error("尚未跳转到 GitHub，请检查网络或重新授权。"))
-          }, 10000)
-          return
-        }
+        credentials = await signIn({
+          preservePage: popup,
+          returnTo: returnTo.href,
+          signal,
+          onRedirect(href, discard) {
+            attempt.stage = "redirect"
+            attempt.discard = discard
+            const fallback = (message) => {
+              if (active !== attempt) return
+              keepOffer({ href, discard }, RETRY_MS)
+              finish(attempt, new Error(message))
+            }
+            const blocked = () => fallback("尚未跳转到 GitHub，请直接打开授权页。")
+            if (navigator.onLine === false) {
+              fallback("浏览器提示网络已断开。网络可用时可直接打开授权页。")
+              return { manual: true }
+            }
+            attempt.timer = setTimeout(blocked, 4000)
+            return { blocked }
+          },
+        })
+        if (active !== attempt || !credentials) return
+      } else if (stage === "connect") {
+        if (!retry?.credentials) throw new Error(EXPIRED)
+        credentials = retry.credentials
       } else if (stage === "callback") {
         show("正在确认 GitHub 授权…", "pending", () => interrupt(attempt))
         credentials = await resumeSignIn({ signal })
@@ -142,7 +202,28 @@ export function createLoginFlow({ siteBase, connect, preservePage, mainSite = fa
           attempt.stage = "connect"
           show("授权已返回，正在连接网站…", "pending")
         }
-        await connect(credentials, signal)
+        const received = retry?.received ?? performance.now()
+        const elapsed = Math.ceil(performance.now() - received)
+        const remaining = credentials.expiresAt - credentials.serverTime
+        if (retry && elapsed >= Math.min(RETRY_MS, remaining)) throw new Error(EXPIRED)
+        try {
+          await connect(
+            retry ? { ...credentials, serverTime: credentials.serverTime + elapsed } : credentials,
+            signal,
+          )
+        } catch (error) {
+          const lifetime = Math.min(RETRY_MS, remaining) - Math.ceil(performance.now() - received)
+          if (
+            active === attempt &&
+            stage !== "session" &&
+            lifetime > 0 &&
+            ![401, 403].includes(error?.status) &&
+            !/已过期|账号与授权返回不一致|登录状态已变化/.test(error?.message)
+          ) {
+            keepOffer({ credentials, received, intent }, lifetime)
+          }
+          throw error
+        }
         if (active !== attempt) return
         if (intent?.url === location.href && Number.isFinite(intent.scroll))
           requestAnimationFrame(() => window.scrollTo({ top: Math.max(0, intent.scroll) }))
@@ -158,17 +239,22 @@ export function createLoginFlow({ siteBase, connect, preservePage, mainSite = fa
     if (hasPendingLogin()) return run("callback")
     if (mainSite && readIntent()?.url === location.href) {
       clearIntent()
-      show("本次登录没有收到 GitHub 授权结果。", "error")
+      show("[L2] 本次登录没有收到 GitHub 授权结果。", "error")
       return
     }
     if (!mainSite || hasSessionHint()) return run("session")
   }
   window.addEventListener("pageshow", (event) => {
     if (event.persisted && active?.stage === "redirect") interrupt(active)
+    else if (event.persisted && offer?.href) {
+      discardOffer()
+      show("[L2] 本次登录没有收到 GitHub 授权结果。", "error")
+    }
   })
   function reset() {
     if (active) {
       active.controller.abort()
+      active.discard?.()
       clearTimeout(active.timer)
       active = null
     }
@@ -177,7 +263,10 @@ export function createLoginFlow({ siteBase, connect, preservePage, mainSite = fa
   function expired() {
     // An old session can expire while GitHub is already open. Keep that
     // reauthorization alive and never confuse expiry with manual sign-out.
-    if (!active) show(EXPIRED, "error")
+    if (!active) {
+      discardOffer()
+      show(EXPIRED, "error")
+    }
   }
   return { login, resume, attach, reset, expired }
 }

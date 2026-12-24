@@ -19,11 +19,18 @@ const escape = (value) =>
   )
 const json = (value) => JSON.stringify(value).replaceAll("<", "\\u003c")
 
+// Only these locally constructed errors may travel from GitHub to the browser.
+class LoginIssue extends Error {
+  constructor(code, message) {
+    super(`[${code}] ${message}`)
+    this.code = code
+  }
+}
 function authorizationFailure(code) {
   if (code === "access_denied") return "你已取消 GitHub 授权。"
   if (code === "redirect_uri_mismatch") return "GitHub 登录回调地址不匹配，请检查应用登录设置。"
   if (code === "application_suspended") return "GitHub 登录应用已暂停，请检查应用状态。"
-  return "GitHub 未完成本次授权，请重新登录；若持续失败，请检查应用登录设置。"
+  return "GitHub 未完成本次授权，请重新选择账号。"
 }
 
 async function key(env) {
@@ -52,9 +59,9 @@ export async function unseal(value, env, purpose) {
     ),
   )
 }
-const clearCookie = () => `${COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`
-const cookie = (value) =>
-  `${COOKIE}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${FLOW_SECONDS}`
+const clearCookie = (name = COOKIE) => `${name}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`
+const cookie = (value, name) =>
+  `${name}=${value}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${FLOW_SECONDS}`
 function headers(extra = {}) {
   return {
     "Cache-Control": "no-store",
@@ -87,54 +94,138 @@ async function config(env) {
   const row = await env.DB.prepare("SELECT encrypted FROM app_config WHERE id = 1").first()
   return row ? unseal(row.encrypted, env, "config") : null
 }
+// Each attempt gets its own encrypted verifier. A second tab or a late
+// response must never overwrite or erase another attempt's cookie.
+function flowName(kind, state) {
+  return kind === "login" && /^[A-Za-z0-9_-]{43}$/.test(state || "") ? `${COOKIE}-${state}` : COOKIE
+}
+function cookies(request) {
+  return (request.headers.get("Cookie") || "").split(";").map((part) => part.trim())
+}
 async function createFlow(env, values) {
   const flow = { ...values, state: random(), expires: Date.now() + FLOW_SECONDS * 1000 }
   await env.DB.prepare("DELETE FROM login_flows WHERE expires < ?").bind(Date.now()).run()
   await env.DB.prepare("INSERT INTO login_flows (state, expires) VALUES (?, ?)")
     .bind(flow.state, flow.expires)
     .run()
-  return { flow, cookie: cookie(await seal(flow, env, "flow")) }
+  return { flow, cookie: cookie(await seal(flow, env, "flow"), flowName(flow.kind, flow.state)) }
 }
 async function consumeFlow(request, env, kind) {
-  const value = (request.headers.get("Cookie") || "")
-    .split(";")
-    .map((s) => s.trim())
-    .find((s) => s.startsWith(`${COOKIE}=`))
-    ?.slice(COOKIE.length + 1)
+  const url = new URL(request.url)
+  const scoped = flowName(kind, url.searchParams.get("state"))
+  const jar = cookies(request)
+  const read = (name) => jar.find((s) => s.startsWith(`${name}=`))?.slice(name.length + 1)
+  // Keep the previous cookie format only for in-flight authorizations.
+  const name = read(scoped) ? scoped : COOKIE
+  const value = read(name)
+  if (!value && kind === "login")
+    throw new Error(
+      "[GH00] 缺少登录 Cookie 或登录已过期。请使用同一浏览器打开本站和 GitHub，允许 Cookie 后重试。",
+    )
   let flow
   try {
     flow = await unseal(value || "", env, "flow")
   } catch {
-    throw new Error("登录已失效，请关闭此窗口后重试。")
+    throw new Error("[GH00] 登录已失效，请在发起登录的浏览器中重试。")
   }
-  const url = new URL(request.url)
   if (
     flow.kind !== kind ||
     flow.origin !== url.origin ||
     flow.expires <= Date.now() ||
     flow.state !== url.searchParams.get("state")
   )
-    throw new Error("登录校验失败，请关闭此窗口后重试。")
+    throw new Error("[GH00] 登录校验失败，请在发起登录的浏览器中重试。")
   // Consume before the upstream call, so neither success nor failure can be replayed.
   const used = await env.DB.prepare(
     "DELETE FROM login_flows WHERE state = ? AND expires >= ? RETURNING state",
   )
     .bind(flow.state, Date.now())
     .first()
-  if (!used) throw new Error("此登录请求已使用，请重新登录。")
-  return flow
+  if (!used) throw new Error("[GH00] 此登录请求已使用，请重新登录。")
+  return { ...flow, cookieName: name }
 }
+async function exchange(fetcher, app, code, flow) {
+  // Authorization codes are single use. Never repeat this POST, including
+  // after a transport timeout, and never pass upstream text to the client.
+  let response, token
+  try {
+    response = await fetcher("https://github.com/login/oauth/access_token", {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(15000),
+      headers: {
+        Accept: "application/json",
+        "User-Agent": "Howard-Notes-Login",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        client_id: app.clientId,
+        client_secret: app.clientSecret,
+        code,
+        redirect_uri: `${flow.origin}/oauth/callback`,
+        code_verifier: flow.verifier,
+      }),
+    })
+    token = await response.json()
+  } catch {
+    throw new LoginIssue("GH04", "登录服务未收到 GitHub 的有效响应，请稍后重新授权。")
+  }
+  switch (token?.error) {
+    case "bad_verification_code":
+      throw new LoginIssue("GH02", "GitHub 授权码已过期或无效，请从原页面重新授权一次。")
+    case "incorrect_client_credentials":
+      throw new LoginIssue("GH03", "GitHub 未接受登录应用凭据，请检查应用配置。")
+    case "redirect_uri_mismatch":
+    case "application_suspended":
+      throw new LoginIssue("GH03", authorizationFailure(token.error))
+    case "unverified_user_email":
+      throw new LoginIssue("GH01", "请先在 GitHub 验证账号邮箱，再重新授权。")
+  }
+  if (
+    !response.ok ||
+    token?.error ||
+    typeof token?.access_token !== "string" ||
+    !/^[!-~]{16,8192}$/.test(token.access_token) ||
+    String(token.token_type).toLowerCase() !== "bearer"
+  )
+    throw new LoginIssue(
+      "GH04",
+      `GitHub 未签发有效的登录凭据（HTTP ${response.status}），请稍后重新授权。`,
+    )
+  return token
+}
+
 async function github(fetcher, path, token) {
-  const response = await fetcher(`https://api.github.com${path}`, {
-    headers: {
-      Accept: "application/vnd.github+json",
-      "User-Agent": "Howard-Notes-Login",
-      "X-GitHub-Api-Version": "2026-03-10",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-  })
-  if (!response.ok) throw new Error("GitHub 授权未完成，请确认已将应用安装到 howard-notes 仓库。")
-  return response.json()
+  const identity = path === "/user"
+  const stage = identity ? "GH05" : "GH06"
+  const api = identity ? "身份接口" : "仓库接口"
+  for (let attempt = 0; ; attempt++) {
+    let response
+    try {
+      response = await fetcher(`https://api.github.com${path}`, {
+        redirect: "error",
+        signal: AbortSignal.timeout(8000),
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "Howard-Notes-Login",
+          "X-GitHub-Api-Version": "2026-03-10",
+          Authorization: `Bearer ${token}`,
+        },
+      })
+      if (response.ok) return await response.json()
+      await response.body?.cancel()
+    } catch {
+      if (attempt) throw new LoginIssue(stage, `GitHub ${api}暂时无法连接，请稍后重新授权。`)
+      continue
+    }
+    if (!attempt && (response.status === 408 || response.status >= 500)) continue
+    if (!identity && [403, 404].includes(response.status))
+      throw new LoginIssue(
+        stage,
+        `无法读取 howard-notes 仓库（HTTP ${response.status}），请检查 GitHub 应用的仓库授权。`,
+      )
+    throw new LoginIssue(stage, `GitHub ${api}返回 HTTP ${response.status}，请稍后重新授权。`)
+  }
 }
 function adminLocations(env) {
   return [env.ADMIN_URL, ...(env.ADDITIONAL_ADMIN_URLS || "").split(",")]
@@ -204,14 +295,14 @@ async function complete(env, flow, payload) {
     if (flow.mode === "redirect") {
       const target = new URL(returnTo)
       target.searchParams.set("login", flow.channel)
-      return redirect(target.href, clearCookie())
+      return redirect(target.href, clearCookie(flow.cookieName))
     }
     // This page contains no user token and works even after the opener was severed.
     return page(
       payload.error ? "未能登录" : "登录成功",
       `<p>${escape(payload.error || "请返回原来的页面，登录会自动完成。")}</p><a href="${escape(returnTo)}">返回原页面</a>`,
       'history.replaceState(null,"","/complete");window.close();',
-      { "Set-Cookie": clearCookie() },
+      { "Set-Cookie": clearCookie(flow.cookieName) },
       payload.error ? 400 : 200,
     )
   }
@@ -220,7 +311,7 @@ async function complete(env, flow, payload) {
     payload.error ? "未能登录" : "登录成功",
     `<p>${escape(payload.error || "正在返回管理后台…")}</p><a href="${escape(env.ADMIN_URL)}">返回管理后台</a>`,
     `history.replaceState(null,"","/complete");if(window.opener){window.opener.postMessage(${json({ type: "howard-github-auth", channel: flow.channel, ...payload })},${json(new URL(env.ADMIN_URL).origin)});${payload.error ? "" : "window.close();"}}`,
-    { "Set-Cookie": clearCookie() },
+    { "Set-Cookie": clearCookie(flow.cookieName) },
     payload.error ? 400 : 200,
   )
 }
@@ -513,39 +604,36 @@ export async function handle(request, env, fetcher = (...args) => fetch(...args)
           new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(verifier))),
         ),
         code_challenge_method: "S256",
-        login: env.OWNER_LOGIN,
+        prompt: "select_account",
         allow_signup: "false",
       }).toString()
-      return redirect(authorize.href, pending.cookie)
+      const response = redirect(authorize.href, pending.cookie)
+      // Bound the size of the cookie jar after abandoned sign-ins. Browsers
+      // send same-path cookies in creation order, oldest first.
+      const previous = cookies(request)
+        .map((pair) => pair.split("=", 1)[0])
+        .filter(
+          (name) =>
+            name.startsWith(`${COOKIE}-`) &&
+            /^[A-Za-z0-9_-]{43}$/.test(name.slice(COOKIE.length + 1)),
+        )
+      for (const name of previous.slice(0, -2))
+        response.headers.append("Set-Cookie", clearCookie(name))
+      return response
     }
     if (path === "/oauth/callback" && request.method === "GET") {
       const flow = await consumeFlow(request, env, "login")
+      let payload
       try {
         if (url.searchParams.has("error"))
-          throw new Error(authorizationFailure(url.searchParams.get("error")))
+          throw new LoginIssue("GH01", authorizationFailure(url.searchParams.get("error")))
         const code = url.searchParams.get("code")
-        if (!code || !/^[a-zA-Z0-9_\-]{10,200}$/.test(code))
-          throw new Error("GitHub 未返回有效登录信息。")
+        if (!code || !/^[a-zA-Z0-9_-]{10,200}$/.test(code))
+          throw new LoginIssue("GH02", "GitHub 未返回有效授权码，请重新授权。")
         const app = await config(env)
-        if (!app) throw new Error("登录应用配置缺失。")
+        if (!app) throw new LoginIssue("GH03", "登录应用配置缺失。")
         const exchangeStartedAt = Date.now()
-        const response = await fetcher("https://github.com/login/oauth/access_token", {
-          method: "POST",
-          headers: {
-            Accept: "application/json",
-            "Content-Type": "application/x-www-form-urlencoded",
-          },
-          body: new URLSearchParams({
-            client_id: app.clientId,
-            client_secret: app.clientSecret,
-            code,
-            redirect_uri: `${url.origin}/oauth/callback`,
-            code_verifier: flow.verifier,
-          }),
-        })
-        const token = response.ok ? await response.json() : {}
-        if (!token.access_token || token.token_type?.toLowerCase() !== "bearer")
-          throw new Error("GitHub 登录未完成，请重试。")
+        const token = await exchange(fetcher, app, code, flow)
         // These reads are independent. Retain the original error priority and
         // wait for both checks before returning any maintenance credentials.
         const [identity, access] = await Promise.allSettled([
@@ -554,23 +642,42 @@ export async function handle(request, env, fetcher = (...args) => fetch(...args)
         ])
         if (identity.status === "rejected") throw identity.reason
         const user = identity.value
-        if (String(user.id) !== env.OWNER_ID) throw new Error("此后台仅允许博客所有者登录。")
+        if (!user?.id || typeof user.login !== "string" || !user.login || user.login.length > 100)
+          throw new LoginIssue("GH05", "GitHub 身份接口响应异常，请稍后重试。")
+        if (String(user.id) !== env.OWNER_ID)
+          throw new LoginIssue("GH05", "此后台仅允许博客所有者登录，请重新授权并选择站长账号。")
         if (access.status === "rejected") throw access.reason
         const repository = access.value
-        if (!repository.permissions?.push)
-          throw new Error("应用尚无博客写入权限，请先安装到 howard-notes 仓库。")
-        if (!Number.isFinite(token.expires_in) || token.expires_in <= 0 || token.expires_in > 28800)
-          throw new Error("请在 GitHub 应用设置中启用短期用户授权，然后重新登录。")
+        if (repository?.permissions?.push !== true)
+          throw new LoginIssue("GH06", "应用尚无博客写入权限，请确认已授权 howard-notes 仓库。")
+        if (
+          !Number.isSafeInteger(token.expires_in) ||
+          token.expires_in <= 0 ||
+          token.expires_in > 28800
+        )
+          throw new LoginIssue("GH07", "请在 GitHub 应用设置中启用短期用户授权，然后重新登录。")
         // Refresh tokens and the App private key are deliberately never stored or sent to the browser.
-        return await complete(env, flow, {
+        payload = {
           token: token.access_token,
           login: user.login,
           expiresAt: exchangeStartedAt + token.expires_in * 1000,
-        })
+        }
       } catch (error) {
-        console.warn(JSON.stringify({ service: "login", event: "authorization_incomplete" }))
-        return await complete(env, flow, { error: error.message })
+        const issue =
+          error instanceof LoginIssue
+            ? error
+            : new LoginIssue("GH08", "登录服务处理回调失败，请稍后重新授权。")
+        console.warn(
+          JSON.stringify({
+            service: "login",
+            event: "authorization_incomplete",
+            reason: issue.code,
+          }),
+        )
+        payload = { error: issue.message }
       }
+      // A failed handoff must not trigger a second write of the same result.
+      return await complete(env, flow, payload)
     }
     if (path === "/" && request.method === "GET") return redirect(env.ADMIN_URL)
     return new Response("Not found", { status: 404, headers: headers() })
@@ -582,7 +689,7 @@ export async function handle(request, env, fetcher = (...args) => fetch(...args)
       "暂未完成",
       `<p>${escape(known ? error.message : "登录服务暂时不可用，请稍后重试。")}</p><a href="${escape(env.ADMIN_URL)}">返回管理后台</a>`,
       "",
-      { "Set-Cookie": clearCookie() },
+      {},
       400,
     )
   }
