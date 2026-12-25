@@ -124,6 +124,12 @@
       "title": "学术写作",
       "category": "学术写作",
       "visible": true
+    },
+    {
+      "id": "topic-ada380068f3d04ac",
+      "title": "技术学习",
+      "category": "技术学习",
+      "visible": true
     }
   ],
   "collections": [

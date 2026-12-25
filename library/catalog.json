@@ -3180,6 +3180,20 @@
       "featured": false,
       "published": true,
       "attachments": []
+    },
+    {
+      "id": "note-52816e99-9872-442d-887e-defbd4a9935f",
+      "file": "notes/网页新建/note-52816e99-9872-442d-887e-defbd4a9935f.md",
+      "title": "用 PhoneBox 把小爱触屏音箱变成电脑监控屏",
+      "description": "",
+      "category": "技术学习",
+      "date": "2026-12-25",
+      "created": "2026-12-25",
+      "modified": "2026-12-25",
+      "tags": [],
+      "featured": false,
+      "published": true,
+      "attachments": []
     }
   ]
 }
